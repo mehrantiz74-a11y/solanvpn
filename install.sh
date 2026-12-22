@@ -9,6 +9,7 @@ DEFAULT_ADMIN_USER="Mehran"
 APP_PORT="8000"
 SERVICE_NAME="solanvpn"
 DOWNLOAD_DIR="/var/www/solanvpn-dl"
+SOLAN_REPO_URL="${SOLAN_REPO_URL:-https://github.com/mehrantiz74-a11y/solanvpn.git}"
 
 SOURCE_ROOT=""
 CLONE_DIR=""
