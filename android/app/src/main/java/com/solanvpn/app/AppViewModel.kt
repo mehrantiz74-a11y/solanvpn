@@ -427,6 +427,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val snap = _state.value
             val token = prefs.current().token
             vpn.disconnect()
+            kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                withContext(Dispatchers.IO) {
+                    runCatching { com.solanvpn.app.vpn.UsageFlush.flush(getApplication()) }
+                }
+            }
             if (snap.apiBase.isNotBlank() && token.isNotBlank()) {
                 withContext(Dispatchers.IO) { runCatching { api.logout(snap.apiBase, token) } }
             }
@@ -746,7 +751,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             vpn.connect(config, mode, server.name, current.excluded.toList(), emptyList(), dns, replace)
             WidgetController.refreshAll(getApplication())
             _state.update {
-                it.selectDestinationTab(1).copy(
+                it.selectDestinationTab(0).copy(
                     selectedServerId = server.id,
                     info = if (replace) "تغییر روی اتصال فعال اعمال شد" else it.info,
                 )
@@ -955,7 +960,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectServerNow(id: Long) {
-        _state.update { it.selectDestinationTab(1).copy(selectedServerId = id, smart = false) }
+        _state.update { it.selectDestinationTab(0).copy(selectedServerId = id, smart = false) }
         viewModelScope.launch(handler) {
             prefs.update {
                 it[PrefsStore.Keys.selectedServer] = id
@@ -972,7 +977,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 it[PrefsStore.Keys.selectedServer] = id
                 it[PrefsStore.Keys.smart] = false
             }
-            _state.update { it.selectDestinationTab(1).copy(selectedServerId = id, smart = false) }
+            _state.update { it.selectDestinationTab(0).copy(selectedServerId = id, smart = false) }
             WidgetController.refreshAll(getApplication())
             if (switching) connectSelected("proxy", replace = true)
         }
@@ -1632,7 +1637,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun appVersion(): String = runCatching {
         getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "2.0.3" }
+    }.getOrNull().orEmpty().ifBlank { "2.0.4" }
 
     override fun onCleared() {
         announcements?.cancel()

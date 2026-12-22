@@ -210,20 +210,42 @@ def test_mobile_auth_rate_limits_and_real_ip(client):
     )
     assert other_ip.status_code == 401
 
-    _create_user(client, "shared-rate")
-    for index in range(10):
+    _create_user(client, "user-a")
+    _create_user(client, "user-b")
+    for _ in range(10):
         failed = client.post(
             "/api/v1/auth/login",
-            headers={"X-Real-IP": f"203.0.113.{30 + index}", "X-Forwarded-For": "198.51.100.1"},
-            json={"username": "shared-rate", "password": "wrong", "device_id": "rate-phone", "device_model": "Pixel"},
+            headers={"X-Real-IP": "203.0.113.50", "X-Forwarded-For": "198.51.100.1"},
+            json={"username": "user-a", "password": "wrong", "device_id": "rate-phone", "device_model": "Pixel"},
         )
         assert failed.status_code == 401, failed.text
-    blocked_user = client.post(
+    blocked_pair = client.post(
         "/api/v1/auth/login",
-        headers={"X-Real-IP": "203.0.113.90", "X-Forwarded-For": "198.51.100.2"},
-        json={"username": "shared-rate", "password": "wrong", "device_id": "rate-phone", "device_model": "Pixel"},
+        headers={"X-Real-IP": "203.0.113.50", "X-Forwarded-For": "198.51.100.2"},
+        json={"username": "user-a", "password": "wrong", "device_id": "rate-phone", "device_model": "Pixel"},
     )
-    assert blocked_user.status_code == 429
+    assert blocked_pair.status_code == 429
+    other_ip_same_user = client.post(
+        "/api/v1/auth/login",
+        headers={"X-Real-IP": "203.0.113.51", "X-Forwarded-For": "198.51.100.3"},
+        json={"username": "user-a", "password": "wrong", "device_id": "rate-phone", "device_model": "Pixel"},
+    )
+    assert other_ip_same_user.status_code == 401
+    same_ip_other_user = client.post(
+        "/api/v1/auth/login",
+        headers={"X-Real-IP": "203.0.113.50", "X-Forwarded-For": "198.51.100.4"},
+        json={"username": "user-b", "password": "wrong", "device_id": "rate-phone", "device_model": "Pixel"},
+    )
+    assert same_ip_other_user.status_code == 401
+
+    _create_user(client, "success-rate")
+    for index in range(12):
+        ok = client.post(
+            "/api/v1/auth/login",
+            headers={"X-Real-IP": "203.0.113.60", "X-Forwarded-For": f"198.51.100.{index}"},
+            json={"username": "success-rate", "password": "123456", "device_id": "success-phone", "device_model": "Pixel"},
+        )
+        assert ok.status_code == 200, ok.text
 
     for _ in range(10):
         guest = client.post(
@@ -307,6 +329,43 @@ def test_subscription_import_rejects_ssrf_targets(client):
     ):
         response = client.post("/api/v1/admin/servers/import-url", headers=headers, json={"url": url, "name": "bad"})
         assert response.status_code == 400, url
+
+
+def test_subscription_import_rejects_redirect_to_private_address(client):
+    import asyncio
+
+    import httpx
+    from app.subscriptions import fetch_text
+
+    fetched: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        fetched.append(str(request.url))
+        if request.url.host == "1.1.1.1":
+            target = "http://169.254.169.254/latest/meta-data" if request.url.path.endswith("/meta") else "http://127.0.0.1/latest"
+            return httpx.Response(302, headers={"location": target})
+        raise AssertionError(f"redirect target was fetched: {request.url}")
+
+    transport = httpx.MockTransport(handler)
+
+    async def reject(url: str) -> None:
+        try:
+            await fetch_text(url, transport=transport)
+        except ValueError:
+            return
+        raise AssertionError(f"redirect was accepted: {url}")
+
+    asyncio.run(reject("https://1.1.1.1/sub"))
+    asyncio.run(reject("https://1.1.1.1/meta"))
+    assert fetched == ["https://1.1.1.1/sub", "https://1.1.1.1/meta"]
+
+    headers = admin_headers(client)
+    blocked = client.post(
+        "/api/v1/admin/servers/import-url",
+        headers=headers,
+        json={"url": "http://127.0.0.1/latest", "name": "redirect"},
+    )
+    assert blocked.status_code == 400
 
 
 def test_admin_token_dies_after_password_change(client):

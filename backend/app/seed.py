@@ -18,6 +18,8 @@ async def seed(factory: async_sessionmaker[AsyncSession], settings: Settings) ->
     async with factory() as session:
         admin = await session.scalar(select(AdminUser).where(AdminUser.username == settings.admin_username))
         if admin is None:
+            if not settings.admin_password:
+                raise RuntimeError("SOLAN_ADMIN_PASSWORD must be set before the first start")
             session.add(
                 AdminUser(
                     username=settings.admin_username,

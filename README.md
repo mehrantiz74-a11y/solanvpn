@@ -12,7 +12,7 @@
 روی اوبونتو ۲۲.۰۴، ۲۴.۰۴ یا ۲۶.۰۴ این دستورها را اجرا کنید:
 
 ```bash
-git clone https://github.com/mehrantiz74-a11y/solanvpn.git solanvpn
+git clone https://origin.cursor.com/mehran-tizhoosh/tmp-78be9ab90d0b144c.git solanvpn
 cd solanvpn
 sudo bash install.sh
 ```

@@ -1,7 +1,15 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
+
+os.environ.setdefault("JWT_SECRET", "test-secret")
+os.environ.setdefault("SOLAN_SECRET_KEY", "test-secret")
+os.environ.setdefault("SOLAN_ADMIN_USERNAME", "admin")
+os.environ.setdefault("SOLAN_ADMIN_PASSWORD", "admin-pass")
+os.environ.setdefault("SOLAN_SEED_DEMO", "0")
 
 from app.config import Settings
 from app.main import create_app

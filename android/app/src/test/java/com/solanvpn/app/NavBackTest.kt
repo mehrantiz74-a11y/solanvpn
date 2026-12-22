@@ -79,6 +79,15 @@ class NavBackTest {
     }
 
     @Test
+    fun dashboardPageOpenedFromBypassTabReturnsToBypass() {
+        val dashboard = app().selectDestinationTab(1).openDestination("dns")
+        val back = dashboard.stepBack()
+        assertEquals(1, back!!.tab)
+        assertEquals("tabs", back.page)
+        assertEquals(0, back.stepBack()!!.tab)
+    }
+
+    @Test
     fun loginBackClosesOpenPanelsBeforeExit() {
         val login = UiState(boot = Boot.Login, apiBase = "http://panel.example", apiOpen = true, referralOpen = true)
         val apiClosed = login.stepBack()

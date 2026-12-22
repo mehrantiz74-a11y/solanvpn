@@ -12,15 +12,24 @@ class RateLimiter:
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
-    def allow(self, key: str, limit: int, window_seconds: float) -> bool:
+    def _bucket(self, key: str, window_seconds: float) -> deque[float]:
         now = time.monotonic()
         bucket = self._hits[key]
         cutoff = now - window_seconds
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
-        if len(bucket) >= limit:
+        return bucket
+
+    def blocked(self, key: str, limit: int, window_seconds: float) -> bool:
+        return len(self._bucket(key, window_seconds)) >= limit
+
+    def record(self, key: str, window_seconds: float) -> None:
+        self._bucket(key, window_seconds).append(time.monotonic())
+
+    def allow(self, key: str, limit: int, window_seconds: float) -> bool:
+        if self.blocked(key, limit, window_seconds):
             return False
-        bucket.append(now)
+        self.record(key, window_seconds)
         return True
 
 
@@ -46,3 +55,14 @@ def enforce_rate_limit_key(request: Request, key: str, limit: int, window_second
     limiter: RateLimiter = request.app.state.limiter
     if not limiter.allow(key, limit, window_seconds):
         raise HTTPException(status_code=429, detail="تعداد درخواست‌ها زیاد است؛ کمی بعد دوباره تلاش کنید")
+
+
+def reject_if_limited(request: Request, key: str, limit: int, window_seconds: float = 600.0) -> None:
+    limiter: RateLimiter = request.app.state.limiter
+    if limiter.blocked(key, limit, window_seconds):
+        raise HTTPException(status_code=429, detail="تعداد درخواست‌ها زیاد است؛ کمی بعد دوباره تلاش کنید")
+
+
+def record_rate_limit_hit(request: Request, key: str, window_seconds: float = 600.0) -> None:
+    limiter: RateLimiter = request.app.state.limiter
+    limiter.record(key, window_seconds)

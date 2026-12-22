@@ -66,7 +66,7 @@ private val EN = mapOf(
     "به پشتیبانی" to "To support",
     "اشتراک گزارش" to "Share log",
     "درباره" to "About",
-    "صولان وی‌پی‌ان · نسخهٔ ۲.۰.۳" to "SolanVPN · version 2.0.3",
+    "صولان وی‌پی‌ان · نسخهٔ ۲.۰.۴" to "SolanVPN · version 2.0.4",
     "اخراج" to "Kick",
     "مسدود" to "Blocked",
     "رفع مسدودیت" to "Unblock",

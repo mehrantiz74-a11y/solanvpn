@@ -42,6 +42,12 @@ class SecurityHardeningTest {
         assertTrue(viewModel.contains("UsageFlush.clearSession"))
         assertTrue(viewModel.contains("UsageFlush.report"))
         assertTrue(viewModel.contains("UsageLedger.clear"))
+        val logout = viewModel.substring(viewModel.indexOf("fun logout()"))
+        val flushAt = logout.indexOf("UsageFlush.flush")
+        val apiLogoutAt = logout.indexOf("api.logout")
+        val clearAt = logout.indexOf("UsageFlush.clearSession")
+        assertTrue(flushAt >= 0 && apiLogoutAt > flushAt && clearAt > flushAt)
+        assertTrue(logout.contains("withTimeoutOrNull"))
         assertTrue(auth.contains("usage-report.lock"))
         assertTrue(auth.contains("trafficResetEpoch = counters.epoch"))
     }
@@ -62,6 +68,22 @@ class SecurityHardeningTest {
         val first = rules.getJSONObject(0)
         assertEquals("::/0", first.getJSONArray("ip").getString(0))
         assertEquals("proxy", first.getString("outboundTag"))
+    }
+
+    @Test
+    fun homeAndBypassTabsSwapTheirScreensAndKeepConnectNavigation() {
+        val roots = listOf(File("src/main"), File("app/src/main"), File("../app/src/main"))
+        val root = roots.firstOrNull { it.isDirectory } ?: error("android sources not found")
+        val shell = root.walkTopDown().first { it.name == "Shell.kt" }.readText()
+        assertTrue(shell.contains("0 -> VpnTab(state, actions)"))
+        assertTrue(shell.contains("1 -> HomeTab(state, actions)"))
+        assertTrue(shell.contains("L10n.tr(\"خانه\")"))
+        assertTrue(shell.contains("L10n.tr(\"تحریم‌شکن\")"))
+        assertTrue(shell.contains("actions.onTab(0)"))
+        assertFalse(shell.contains("actions.onTab(1)"))
+        val viewModel = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
+        assertTrue(viewModel.contains("selectDestinationTab(0)"))
+        assertFalse(viewModel.contains("selectDestinationTab(1)"))
     }
 
     @Test

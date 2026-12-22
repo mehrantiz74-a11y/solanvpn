@@ -223,8 +223,8 @@ fun Shell(state: UiState, actions: ShellActions) {
                     "about" -> AboutPage(actions)
                     "reports" -> ReportsPage(state, actions)
                     else -> when (state.tab) {
-                        0 -> HomeTab(state, actions)
-                        1 -> VpnTab(state, actions)
+                        0 -> VpnTab(state, actions)
+                        1 -> HomeTab(state, actions)
                         2 -> ServersTab(state, actions)
                         3 -> SubscriptionTab(state, actions)
                         else -> SettingsTab(state, actions)
@@ -301,7 +301,7 @@ private fun HomeTab(state: UiState, actions: ShellActions) {
                     Text(L10n.tr(state.vpnMessage), color = Solan.danger, fontFamily = Vazir, fontSize = 12.sp)
                 }
             }
-            Text(L10n.tr("صفحه اتصال"), color = Solan.accent, fontFamily = Vazir, fontSize = 12.sp, modifier = Modifier.clickable { actions.onTab(1) })
+            Text(L10n.tr("صفحه اتصال"), color = Solan.accent, fontFamily = Vazir, fontSize = 12.sp, modifier = Modifier.clickable { actions.onTab(0) })
         }
         Spacer(Modifier.height(12.dp))
         val liveExtra = state.unflushedBytes
@@ -1001,7 +1001,7 @@ private fun deviceSeenLabel(raw: String): String {
 private fun SettingsTab(state: UiState, actions: ShellActions) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.3" }
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.4" }
     }
     val hotspotOn = state.lanShareOn() || state.localHotspotOn
     Column(
@@ -1200,7 +1200,7 @@ private fun HotspotPage(state: UiState, actions: ShellActions) {
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if (!vpnOn) Color(0xCC6A4A22) else Color(0x332A3148))
                     .clickable {
-                        if (!vpnOn) actions.onTab(1)
+                        if (!vpnOn) actions.onTab(0)
                     }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {

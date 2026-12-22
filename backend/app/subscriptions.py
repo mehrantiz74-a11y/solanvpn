@@ -11,9 +11,9 @@ from app.parsers import ParsedLink, parse_subscription
 from app.ssrf import assert_public_http_url
 
 
-async def fetch_text(url: str, timeout: float = 20.0) -> str:
+async def fetch_text(url: str, timeout: float = 20.0, transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None) -> str:
     current = url
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=transport) as client:
         for _ in range(4):
             assert_public_http_url(current)
             response = await client.get(current)
