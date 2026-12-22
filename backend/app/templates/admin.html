@@ -71,6 +71,7 @@
       <button data-page="reports">گزارش‌ها</button>
       <button data-page="dns">DNS</button>
       <button data-page="settings">تنظیمات</button>
+      <button data-page="backup">بکاپ و بازگردانی</button>
       <button id="logout">خروج</button>
     </nav>
     <main>
@@ -183,6 +184,24 @@
           <label>اینستاگرام</label><input name="support_instagram_url" placeholder="https://instagram.com/username یا username" />
           <div class="row"><button class="primary">ذخیره</button></div>
         </form>
+      </section>
+      <section data-view="backup" class="hidden">
+        <h2>بکاپ و بازگردانی</h2>
+        <div class="card">
+          <h3>دانلود بکاپ</h3>
+          <p class="muted">کاربران، سهمیه‌ها، سرورها و نشست‌های ورود در یک فایل زیپ ذخیره می‌شود.</p>
+          <div class="row"><button class="primary" type="button" id="backup-download">دانلود فایل بکاپ</button></div>
+          <p class="err" id="backup-download-err"></p>
+        </div>
+        <div class="card" style="margin-top:12px;">
+          <h3>بازگردانی بکاپ</h3>
+          <p class="muted">بازگردانی، داده‌های فعلی پنل را جایگزین می‌کند. قبل از جایگزینی، یک نسخهٔ پشتیبان با پسوند bak روی سرور نگه داشته می‌شود.</p>
+          <label>فایل زیپ بکاپ</label>
+          <input id="backup-file" type="file" accept=".zip,application/zip" />
+          <div class="row"><button class="danger" type="button" id="backup-restore">آپلود و بازگردانی بکاپ</button></div>
+          <p class="err" id="backup-restore-err"></p>
+          <p class="muted" id="backup-restore-ok"></p>
+        </div>
       </section>
     </main>
   </div>
@@ -519,7 +538,51 @@
       form.support_telegram_url.value = data.support_telegram_url || "";
       form.support_instagram_url.value = data.support_instagram_url || "";
     }
-    const pages = { dash: showDash, users: showUsers, servers: showServers, devices: showDevices, news: showNews, faq: showFaq, support: showSupport, reports: showReports, dns: showDns, settings: showSettings };
+    async function showBackup() {
+      $("backup-download-err").textContent = "";
+      $("backup-restore-err").textContent = "";
+    }
+    $("backup-download").onclick = async () => {
+      $("backup-download-err").textContent = "";
+      try {
+        const res = await fetch("/api/v1/admin/backup/download", { headers: { Authorization: "Bearer " + token } });
+        if (res.status === 401) { logout(); throw new Error("نشست تمام شد"); }
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(msg(data));
+        }
+        const blob = await res.blob();
+        const match = /filename=\"([^\"]+)\"/.exec(res.headers.get("Content-Disposition") || "");
+        const name = match ? match[1] : "solanvpn-backup.zip";
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) { $("backup-download-err").textContent = err.message; }
+    };
+    $("backup-restore").onclick = async () => {
+      $("backup-restore-err").textContent = "";
+      $("backup-restore-ok").textContent = "";
+      const picked = $("backup-file").files && $("backup-file").files[0];
+      if (!picked) { $("backup-restore-err").textContent = "فایل زیپ بکاپ را انتخاب کنید"; return; }
+      if (!confirm("بازگردانی، داده‌های فعلی پنل را جایگزین می‌کند و یک نسخهٔ bak روی سرور می‌ماند. ادامه می‌دهید؟")) return;
+      try {
+        const body = new FormData();
+        body.append("file", picked);
+        const res = await fetch("/api/v1/admin/backup/restore", { method: "POST", headers: { Authorization: "Bearer " + token }, body });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) { logout(); throw new Error("نشست تمام شد"); }
+        if (!res.ok) throw new Error(msg(data));
+        $("backup-restore-ok").textContent = "بازگردانی انجام شد. کاربران: " + data.restored_users + " · سرورها: " + data.restored_servers + " · مدیران: " + data.restored_admins + ". دوباره با مشخصات مدیرِ بازگردانی‌شده وارد شوید.";
+        alert("بکاپ بازگردانی شد. برای ادامه دوباره وارد شوید.");
+        logout();
+      } catch (err) { $("backup-restore-err").textContent = err.message; }
+    };
+    const pages = { dash: showDash, users: showUsers, servers: showServers, devices: showDevices, news: showNews, faq: showFaq, support: showSupport, reports: showReports, dns: showDns, settings: showSettings, backup: showBackup };
     async function openPage(name) {
       document.querySelectorAll("[data-view]").forEach((n) => n.classList.toggle("hidden", n.dataset.view !== name));
       document.querySelectorAll("nav button[data-page]").forEach((n) => n.classList.toggle("active", n.dataset.page === name));

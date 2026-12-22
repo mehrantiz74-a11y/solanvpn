@@ -33,9 +33,14 @@ class Settings:
     def from_env() -> "Settings":
         here = Path(__file__).resolve().parent.parent
         db = os.environ.get("SOLAN_DB_PATH", str(here / "data" / "solanvpn.db"))
-        secret_key = (os.environ.get("JWT_SECRET") or os.environ.get("SOLAN_SECRET_KEY") or "").strip()
+        secret_key = (
+            os.environ.get("JWT_SECRET")
+            or os.environ.get("SOLAN_JWT_SECRET")
+            or os.environ.get("SOLAN_SECRET_KEY")
+            or ""
+        ).strip()
         if not secret_key:
-            raise RuntimeError("JWT_SECRET or SOLAN_SECRET_KEY must be set")
+            raise RuntimeError("JWT_SECRET, SOLAN_JWT_SECRET, or SOLAN_SECRET_KEY must be set")
         admin_username = (os.environ.get("SOLAN_ADMIN_USERNAME") or "Mehran").strip() or "Mehran"
         return Settings(
             db_path=db,

@@ -55,12 +55,7 @@ async def _payload(request: Request, credentials: HTTPAuthorizationCredentials |
         raise HTTPException(status_code=401, detail="نشست نامعتبر است") from exc
 
 
-async def current_admin(
-    request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-    session: AsyncSession = Depends(get_session),
-) -> AdminUser:
-    payload = await _payload(request, credentials)
+async def _admin_from_payload(payload: dict, session: AsyncSession) -> AdminUser:
     if payload.get("role") != "admin":
         raise HTTPException(status_code=403, detail="دسترسی مدیر لازم است")
     admin = await session.get(AdminUser, int(payload["sub"]))
@@ -75,6 +70,27 @@ async def current_admin(
     if presented_version != expected:
         raise HTTPException(status_code=401, detail="نشست مدیر باطل شده است")
     return admin
+
+
+async def current_admin(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    session: AsyncSession = Depends(get_session),
+) -> AdminUser:
+    payload = await _payload(request, credentials)
+    return await _admin_from_payload(payload, session)
+
+
+async def require_admin(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> None:
+    """Authenticate an admin and close the DB session before a restore replaces the engine."""
+    payload = await _payload(request, credentials)
+    factory = request.app.state.sessions
+    async with factory() as session:
+        await _admin_from_payload(payload, session)
+        await session.commit()
 
 
 async def current_user(

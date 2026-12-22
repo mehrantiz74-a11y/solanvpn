@@ -30,6 +30,10 @@ def test_health_bootstrap_and_admin_page(client):
     assert "حذف همه اشتراک‌ها" in page.text
     assert "گزارش‌های کاربران و خرابی‌ها" in page.text
     assert "صولان وی‌پی‌ان" in page.text
+    assert "بکاپ و بازگردانی" in page.text
+    assert "دانلود فایل بکاپ" in page.text
+    assert "آپلود و بازگردانی بکاپ" in page.text
+    assert "سولان" not in page.text
     logo = client.get("/static/logo.png")
     assert logo.status_code == 200
     assert logo.content.startswith(b"\x89PNG")

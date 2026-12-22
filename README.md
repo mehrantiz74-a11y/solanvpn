@@ -70,7 +70,9 @@ journalctl -u solanvpn -e
 systemctl restart solanvpn
 ```
 
-پشتیبان:
+پشتیبان یک‌کلیکی از پنل مدیریت، بخش «بکاپ و بازگردانی»، فایل زیپ کاربران، سهمیه‌ها، سرورها و نشست ورود را می‌سازد و همان فایل را دوباره بازمی‌گرداند. قبل از بازگردانی، یک نسخهٔ `.bak` از پایگاه فعلی روی سرور می‌ماند.
+
+پشتیبان دستی:
 
 ```bash
 sudo cp /opt/solanvpn/backend/data/solanvpn.db ~/solanvpn-backup.db

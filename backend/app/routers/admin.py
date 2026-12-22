@@ -3,14 +3,29 @@
 from __future__ import annotations
 
 import hashlib
+import tempfile
 from datetime import timedelta
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import shutil
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account import admin_user_payload, apply_traffic_delta, bytes_from_gb, ensure_identity, expiry_from, isoformat, unblock_owned_device
-from app.deps import current_admin, get_session
+from app.backup import (
+    apply_runtime_secret,
+    build_backup_archive,
+    extract_backup,
+    restore_database,
+    restore_lock,
+    save_upload,
+    update_env_secret,
+)
+from app.deps import current_admin, get_session, require_admin
 from app.ratelimit import enforce_rate_limit
 from app.fcm import dispatch_announcement
 from app.links import normalize_support_url
@@ -983,3 +998,54 @@ async def delete_reseller_request(
         raise HTTPException(status_code=404, detail="درخواست پیدا نشد")
     await session.delete(row)
     return {"ok": True}
+
+
+@router.get("/backup/download")
+async def download_backup(request: Request, _: AdminUser = Depends(current_admin)) -> FileResponse:
+    archive, filename = build_backup_archive(request.app.state.settings)
+    return FileResponse(
+        path=archive,
+        media_type="application/zip",
+        filename=filename,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+        background=BackgroundTask(shutil.rmtree, archive.parent, True),
+    )
+
+
+@router.post("/backup/restore")
+async def restore_backup(
+    request: Request,
+    file: UploadFile = File(...),
+    _: None = Depends(require_admin),
+) -> dict:
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > 64 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="حجم فایل بکاپ بیشتر از ۵۰ مگابایت است")
+    async with restore_lock(request):
+        work = None
+        try:
+            work = Path(tempfile.mkdtemp(prefix="solanvpn-restore-"))
+            uploaded = work / "upload.zip"
+            await save_upload(file, uploaded)
+            restored_db, meta = extract_backup(uploaded, work)
+            counts = await restore_database(request, restored_db)
+            secret = str(meta.get("jwt_secret") or "").strip()
+            jwt_updated = False
+            if secret:
+                apply_runtime_secret(request, secret)
+                update_env_secret(secret)
+                jwt_updated = True
+            return {
+                "ok": True,
+                "restored_users": counts["users"],
+                "restored_servers": counts["servers"],
+                "restored_admins": counts["admins"],
+                "jwt_secret_updated": jwt_updated,
+                "relogin_required": True,
+            }
+        finally:
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)

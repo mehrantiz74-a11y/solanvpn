@@ -9,7 +9,6 @@ DEFAULT_ADMIN_USER="Mehran"
 APP_PORT="8000"
 SERVICE_NAME="solanvpn"
 DOWNLOAD_DIR="/var/www/solanvpn-dl"
-SOLAN_REPO_URL="${SOLAN_REPO_URL:-https://github.com/mehrantiz74-a11y/solanvpn.git}"
 
 SOURCE_ROOT=""
 CLONE_DIR=""
@@ -345,7 +344,7 @@ server {
     ${listen_line}
     server_name _;
 
-    client_max_body_size 8m;
+    client_max_body_size 64M;
 
     location = /api/v1/notifications/stream {
         proxy_pass http://127.0.0.1:${APP_PORT};
@@ -404,7 +403,7 @@ EOF
 fix_permissions() {
   local backend="${SOLAN_DIR}/backend"
   chown -R solanvpn:solanvpn "${SOLAN_DIR}"
-  chown root:root "${backend}/.env"
+  chown solanvpn:solanvpn "${backend}/.env"
   chmod 600 "${backend}/.env"
   chown -R www-data:www-data "${DOWNLOAD_DIR}"
   chmod 755 "${DOWNLOAD_DIR}"
