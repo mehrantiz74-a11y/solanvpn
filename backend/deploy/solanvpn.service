@@ -1,0 +1,16 @@
+[Unit]
+Description=SolanVPN API and admin panel
+After=network.target
+
+[Service]
+Type=simple
+User=solanvpn
+Group=solanvpn
+WorkingDirectory=/opt/solanvpn/backend
+EnvironmentFile=/opt/solanvpn/backend/.env
+ExecStart=/opt/solanvpn/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

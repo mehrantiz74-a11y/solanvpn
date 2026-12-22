@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{ brand }} · پنل مدیریت</title>
+  <link rel="icon" href="/static/logo.png" />
+  <style>
+    @font-face { font-family: Vazirmatn; src: url("/static/fonts/Vazirmatn-Regular.ttf") format("truetype"); font-weight: 400; }
+    @font-face { font-family: Vazirmatn; src: url("/static/fonts/Vazirmatn-Medium.ttf") format("truetype"); font-weight: 500; }
+    @font-face { font-family: Vazirmatn; src: url("/static/fonts/Vazirmatn-Bold.ttf") format("truetype"); font-weight: 700; }
+    :root { color-scheme: dark; --bg:#080B18; --card:#151A2E; --line:rgba(255,255,255,.12); --text:#F4F6FF; --muted:#A9B0C7; --accent:#8F8CFF; --green:#2EE6A6; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:Vazirmatn, sans-serif; background:radial-gradient(1200px 600px at 80% -10%, #24306a, transparent 50%), var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; gap:12px; padding:16px 22px; border-bottom:1px solid var(--line); }
+    header img { width:46px; height:46px; border-radius:14px; }
+    header h1 { margin:0; font-size:20px; }
+    header p { margin:2px 0 0; color:var(--muted); font-size:13px; }
+    .layout { display:flex; min-height:calc(100vh - 78px); }
+    nav { width:230px; padding:14px; border-left:1px solid var(--line); }
+    nav button { width:100%; text-align:right; background:transparent; color:var(--text); border:0; border-radius:12px; padding:11px 12px; margin-bottom:6px; cursor:pointer; font:inherit; }
+    nav button.active, nav button:hover { background:#22284a; }
+    main { flex:1; padding:18px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+    .card, form.card, .item { background:rgba(21,26,46,.86); border:1px solid var(--line); border-radius:18px; padding:14px; }
+    .stat b { display:block; font-size:28px; margin-top:6px; }
+    h2 { margin:0 0 12px; }
+    label { display:block; color:var(--muted); font-size:12px; margin:8px 0 4px; }
+    input, textarea, select { width:100%; background:#0d1224; color:var(--text); border:1px solid var(--line); border-radius:12px; padding:10px 12px; font:inherit; }
+    textarea { min-height:80px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+    button.primary, button.ghost, button.danger { border:0; border-radius:12px; padding:10px 14px; font:inherit; cursor:pointer; }
+    button.primary { background:linear-gradient(90deg,#8F8CFF,#A78BFA); color:white; }
+    button.ghost { background:#22284a; color:white; }
+    button.danger { background:#e11d48; color:#ffffff; }
+    button.ok { background:#149E78; color:#ffffff; border:0; border-radius:12px; padding:10px 14px; font:inherit; cursor:pointer; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:right; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+    .muted { color:var(--muted); }
+    .hidden { display:none; }
+    .err { color:#ffb4c0; min-height:1.2em; }
+    @media (max-width:800px) { .layout { display:block; } nav { width:auto; display:flex; gap:6px; overflow:auto; border-left:0; } nav button { width:auto; white-space:nowrap; } }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="/static/logo.png" alt="{{ brand }}" />
+    <div>
+      <h1>{{ brand }}</h1>
+      <p>پنل مدیریت صولان وی‌پی‌ان · نسخه {{ version }}</p>
+    </div>
+  </header>
+  <section id="login" class="card" style="max-width:420px;margin:40px auto;">
+    <h2>ورود مدیر</h2>
+    <label>نام کاربری</label>
+    <input id="admin-user" autocomplete="username" />
+    <label>رمز عبور</label>
+    <input id="admin-pass" type="password" autocomplete="current-password" />
+    <div class="row"><button class="primary" id="login-btn">ورود</button></div>
+    <p class="err" id="login-err"></p>
+  </section>
+  <div id="app" class="layout hidden">
+    <nav>
+      <button data-page="dash" class="active">داشبورد</button>
+      <button data-page="users">کاربران</button>
+      <button data-page="servers">سرورها</button>
+      <button data-page="devices">دستگاه‌ها</button>
+      <button data-page="news">اخبار</button>
+      <button data-page="faq">سوالات</button>
+      <button data-page="support">پشتیبانی</button>
+      <button data-page="reports">گزارش‌ها</button>
+      <button data-page="dns">DNS</button>
+      <button data-page="settings">تنظیمات</button>
+      <button id="logout">خروج</button>
+    </nav>
+    <main>
+      <section data-view="dash"><h2>داشبورد</h2><div class="grid" id="stats"></div></section>
+      <section data-view="users" class="hidden">
+        <h2>کاربران</h2>
+        <form class="card" id="user-form">
+          <div class="grid">
+            <div><label>نام کاربری</label><input name="username" required /></div>
+            <div><label>رمز</label><input name="password" required /></div>
+            <div><label>روز اعتبار</label><input name="expiry_days" type="number" value="30" /></div>
+            <div><label>سقف دستگاه</label><input name="max_devices" type="number" value="2" /></div>
+            <div><label>حجم گیگ (خالی = نامحدود)</label><input name="traffic_limit_gb" /></div>
+          </div>
+          <div class="row"><button class="primary" type="submit">ساخت کاربر</button></div>
+        </form>
+        <div id="users"></div>
+      </section>
+      <section data-view="servers" class="hidden">
+        <h2>سرورها و اشتراک X-UI</h2>
+        <form class="card" id="server-form">
+          <label>نام</label><input name="name" required />
+          <label>لینک VLESS / VMess / Trojan / Shadowsocks</label><textarea name="config_uri" required></textarea>
+          <div class="grid">
+            <div><label>کشور</label><input name="country_code" value="FI" /></div>
+            <div><label>اپراتور</label><input name="operator_tag" /></div>
+          </div>
+          <label><input type="checkbox" name="is_recommended" checked /> پیشنهادی</label>
+          <div class="row"><button class="primary">ثبت سرور</button></div>
+        </form>
+        <form class="card" id="import-url" style="margin-top:12px;">
+          <label>آدرس اشتراک</label><input name="url" placeholder="https://panel.example/sub/..." />
+          <div class="row"><button class="primary">دریافت و همگام‌سازی</button></div>
+        </form>
+        <form class="card" id="import-text" style="margin-top:12px;">
+          <label>ورود چند لینک</label><textarea name="text"></textarea>
+          <div class="row"><button class="ghost">ورود لینک‌ها</button></div>
+        </form>
+        <p class="err" id="server-err"></p>
+        <div class="row">
+          <button class="danger" type="button" id="delete-all-servers">حذف همه سرورها</button>
+          <button class="danger" type="button" id="delete-all-subscriptions">حذف همه اشتراک‌ها</button>
+        </div>
+        <div id="servers"></div>
+      </section>
+      <section data-view="devices" class="hidden"><h2>دستگاه‌های متصل</h2><p class="err" id="devices-err"></p><div id="devices"></div></section>
+      <section data-view="news" class="hidden">
+        <h2>اخبار</h2>
+        <form class="card" id="news-form">
+          <label>عنوان</label><input name="title" required />
+          <label>متن</label><textarea name="body"></textarea>
+          <label>تاریخ جلالی</label><input name="jalali_date" placeholder="۱۴۰۴/۰۴/۱۹" />
+          <label><input type="checkbox" name="is_special" /> اعلان ویژه</label>
+          <div class="row"><button class="primary">ثبت</button></div>
+        </form>
+        <div id="news"></div>
+      </section>
+      <section data-view="faq" class="hidden">
+        <h2>سوالات متداول</h2>
+        <form class="card" id="faq-form">
+          <label>سؤال</label><input name="question" required />
+          <label>پاسخ</label><textarea name="answer"></textarea>
+          <div class="row"><button class="primary">ثبت</button></div>
+        </form>
+        <div id="faq"></div>
+      </section>
+      <section data-view="support" class="hidden"><h2>پشتیبانی</h2><div id="support"></div></section>
+      <section data-view="dns" class="hidden">
+        <h2>DNS و سایت‌های مسیریابی</h2>
+        <form class="card" id="dns-form">
+          <div class="grid">
+            <div><label>نام</label><input name="name" required /></div>
+            <div><label>گروه</label><select name="group_name"><option value="general">عمومی</option><option value="game">بازی</option><option value="sanction">تحریم‌شکن</option></select></div>
+            <div><label>IP اصلی</label><input name="primary_ip" required /></div>
+            <div><label>IP دوم</label><input name="secondary_ip" /></div>
+          </div>
+          <div class="row"><button class="primary" id="dns-save">افزودن DNS</button></div>
+        </form>
+        <div id="dns"></div>
+        <form class="card" id="site-form" style="margin-top:12px;">
+          <div class="grid">
+            <div><label>عنوان</label><input name="title" required /></div>
+            <div><label>دامنه</label><input name="domain" required /></div>
+          </div>
+          <div class="row"><button class="primary">افزودن سایت</button></div>
+        </form>
+        <div id="sites"></div>
+      </section>
+      <section data-view="reports" class="hidden">
+        <h2>گزارش‌های کاربران و خرابی‌ها</h2>
+        <div class="row"><button class="danger" type="button" id="delete-all-reports">حذف همه</button></div>
+        <p class="err" id="report-err"></p>
+        <div id="reports"></div>
+        <h2>درخواست‌های نمایندگی</h2>
+        <div id="reseller-requests"></div>
+      </section>
+      <section data-view="settings" class="hidden">
+        <h2>تنظیمات</h2>
+        <form class="card" id="settings-form">
+          <p class="muted">ورود اپ: حساب کاربری، کلید اشتراک، کد اتصال ۸ رقمی، و ورود رایگان.</p>
+          <label><input type="checkbox" name="guest_login_enabled" /> ورود مهمان / رایگان</label>
+          <label>حجم مهمان (گیگ)</label><input name="guest_quota_gb" type="number" step="0.1" min="0" />
+          <label>مدت مهمان (روز)</label><input name="guest_days" type="number" min="0" />
+          <label>لینک خرید اشتراک</label><input name="purchase_url" />
+          <label>لینک پشتیبانی خارجی</label><input name="support_url" />
+          <label>لینک درخواست نمایندگی</label><input name="reseller_url" placeholder="اگر خالی باشد، درخواست در همین پنل ثبت می‌شود" />
+          <h3>لینک‌های پشتیبانی صفحه اصلی</h3>
+          <label>واتساپ</label><input name="support_whatsapp_url" placeholder="https://wa.me/98912... یا شماره" />
+          <label>تلگرام</label><input name="support_telegram_url" placeholder="https://t.me/username یا @username" />
+          <label>اینستاگرام</label><input name="support_instagram_url" placeholder="https://instagram.com/username یا username" />
+          <div class="row"><button class="primary">ذخیره</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let token = localStorage.getItem("solan_admin") || "";
+    function msg(data) {
+      if (!data) return "خطا";
+      if (typeof data.detail === "string") return data.detail;
+      return "خطا";
+    }
+    async function api(path, options = {}) {
+      const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+      if (token) headers.Authorization = "Bearer " + token;
+      const res = await fetch(path, { ...options, headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && path !== "/api/v1/admin/login") { logout(); throw new Error("نشست تمام شد"); }
+      if (!res.ok) throw new Error(msg(data));
+      return data;
+    }
+    function logout() {
+      token = "";
+      localStorage.removeItem("solan_admin");
+      $("app").classList.add("hidden");
+      $("login").classList.remove("hidden");
+    }
+    function el(tag, cls, text) {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function table(headers, rows) {
+      const wrap = el("div", "card");
+      const t = document.createElement("table");
+      const head = document.createElement("tr");
+      headers.forEach((h) => head.appendChild(el("th", "", h)));
+      t.appendChild(head);
+      rows.forEach((cells) => {
+        const tr = document.createElement("tr");
+        cells.forEach((cell) => {
+          const td = document.createElement("td");
+          if (cell instanceof Node) td.appendChild(cell); else td.textContent = cell == null ? "" : String(cell);
+          tr.appendChild(td);
+        });
+        t.appendChild(tr);
+      });
+      wrap.appendChild(t);
+      return wrap;
+    }
+    async function showDash() {
+      const s = await api("/api/v1/admin/stats");
+      const box = $("stats");
+      box.innerHTML = "";
+      [["کاربران", s.users], ["فعال", s.active_users], ["سرورها", s.servers], ["دستگاه آنلاین", s.devices_online], ["تیکت باز", s.open_tickets]].forEach(([k, v]) => {
+        const c = el("div", "card stat");
+        c.appendChild(el("span", "muted", k));
+        c.appendChild(el("b", "", String(v)));
+        box.appendChild(c);
+      });
+    }
+    async function showUsers() {
+      const data = await api("/api/v1/admin/users");
+      const box = $("users");
+      box.innerHTML = "";
+      box.appendChild(table(["کاربر", "وضعیت", "روز", "حجم", "دستگاه", "کلید", "معرف", ""], data.users.map((u) => {
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => { if (confirm("حذف شود؟")) { await api("/api/v1/admin/users/" + u.id, { method: "DELETE" }); showUsers(); } };
+        const reset = el("button", "ghost", "صفر کردن حجم");
+        reset.onclick = async () => { await api("/api/v1/admin/users/" + u.id + "/reset-traffic", { method: "POST" }); showUsers(); };
+        const unbind = el("button", "ghost", "آزاد کردن دستگاه‌ها");
+        unbind.onclick = async () => { await api("/api/v1/admin/users/" + u.id + "/reset-devices", { method: "POST" }); showUsers(); };
+        const actions = el("div", "row");
+        actions.append(reset, unbind, del);
+        const slots = String(u.bound_devices ?? 0) + "/" + String(u.max_devices ?? 1);
+        return [u.username, u.status, u.remaining_days, u.remaining_label, slots, u.subscription_key, u.referral_code, actions];
+      })));
+    }
+    async function showServers() {
+      const data = await api("/api/v1/admin/servers");
+      const subs = await api("/api/v1/admin/subscriptions");
+      const box = $("servers");
+      box.innerHTML = "";
+      const serverHead = el("div", "row");
+      serverHead.appendChild(el("h3", "", "سرورها و کانفیگ‌ها"));
+      const deleteAllServers = el("button", "danger", "حذف همه");
+      deleteAllServers.onclick = async () => {
+        $("server-err").textContent = "";
+        try {
+          await api("/api/v1/admin/servers", { method: "DELETE" });
+          await showServers();
+        } catch (err) { $("server-err").textContent = err.message; }
+      };
+      serverHead.appendChild(deleteAllServers);
+      box.appendChild(serverHead);
+      if (!data.servers.length) box.appendChild(el("p", "muted", "سروری ثبت نشده است"));
+      box.appendChild(table(["نام", "کشور", "هاست", "وضعیت", "پیشنهادی", ""], data.servers.map((s) => {
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => {
+          $("server-err").textContent = "";
+          try {
+            await api("/api/v1/admin/servers/" + s.id, { method: "DELETE" });
+            await showServers();
+          } catch (err) { $("server-err").textContent = err.message; }
+        };
+        const rec = el("button", "ghost", s.is_recommended ? "پیشنهادی" : "عادی");
+        rec.onclick = async () => {
+          await api("/api/v1/admin/servers/" + s.id, { method: "PUT", body: JSON.stringify({
+            name: s.name,
+            config_uri: s.config_uri,
+            country_code: s.country_code,
+            country_name: s.country_name || "",
+            operator_tag: s.operator_tag || "",
+            is_recommended: !s.is_recommended,
+            is_ai: false,
+            is_active: !!s.is_active,
+            host: s.host || "",
+            port: s.port || 443,
+            masked_ip: s.masked_ip || "",
+          }) });
+          showServers();
+        };
+        const actions = el("div", "row");
+        actions.append(rec, del);
+        return [s.name, s.country_code, s.host + ":" + s.port, s.is_active ? "فعال" : "خاموش", s.is_recommended ? "بله" : "خیر", actions];
+      })));
+      const subHead = el("div", "row");
+      subHead.appendChild(el("h3", "", "منابع اشتراک"));
+      const deleteAllSubs = el("button", "danger", "حذف همه");
+      deleteAllSubs.onclick = async () => {
+        $("server-err").textContent = "";
+        try {
+          await api("/api/v1/admin/subscriptions", { method: "DELETE" });
+          await showServers();
+        } catch (err) { $("server-err").textContent = err.message; }
+      };
+      subHead.appendChild(deleteAllSubs);
+      box.appendChild(subHead);
+      if (!subs.subscriptions.length) box.appendChild(el("p", "muted", "اشتراکی ثبت نشده است"));
+      else {
+        box.appendChild(table(["نام", "خطا", ""], subs.subscriptions.map((s) => {
+          const sync = el("button", "ghost", "همگام");
+          sync.onclick = async () => { await api("/api/v1/admin/subscriptions/" + s.id + "/sync", { method: "POST" }); showServers(); };
+          const del = el("button", "danger", "حذف");
+          del.onclick = async () => {
+            $("server-err").textContent = "";
+            try {
+              await api("/api/v1/admin/subscriptions/" + s.id, { method: "DELETE" });
+              await showServers();
+            } catch (err) { $("server-err").textContent = err.message; }
+          };
+          const actions = el("div", "row");
+          actions.append(sync, del);
+          return [s.name, s.last_error || "—", actions];
+        })));
+      }
+    }
+    async function showDevices() {
+      const data = await api("/api/v1/admin/devices");
+      const box = $("devices");
+      box.innerHTML = "";
+      $("devices-err").textContent = "";
+      box.appendChild(table(["کاربر", "مدل", "حجم مگ", "وضعیت", ""], data.devices.map((d) => {
+        const actions = el("div", "row");
+        if (d.is_revoked) {
+          const unblock = el("button", "ok", "رفع مسدودیت");
+          unblock.onclick = async () => {
+            $("devices-err").textContent = "";
+            try {
+              await api("/api/v1/admin/devices/" + d.id + "/unblock", { method: "POST" });
+              await showDevices();
+            } catch (err) { $("devices-err").textContent = err.message; }
+          };
+          actions.appendChild(unblock);
+        } else {
+          const kick = el("button", "danger", "اخراج");
+          kick.onclick = async () => {
+            $("devices-err").textContent = "";
+            try {
+              await api("/api/v1/admin/devices/" + d.id + "/revoke", { method: "POST" });
+              await showDevices();
+            } catch (err) { $("devices-err").textContent = err.message; }
+          };
+          actions.appendChild(kick);
+        }
+        return [d.username, d.device_model, d.used_mb, d.is_revoked ? "مسدود" : "فعال", actions];
+      })));
+      const codes = await api("/api/v1/admin/link-codes");
+      if (codes.codes && codes.codes.length) {
+        box.appendChild(el("h3", "", "کدهای اتصال ۸ رقمی"));
+        box.appendChild(table(["کد", "کاربر", "انقضا", "مصرف"], codes.codes.map((c) => [c.code, c.user_id, c.expires_at || "—", c.used_at ? "مصرف‌شده" : "فعال"])));
+      }
+    }
+    async function showNews() {
+      const data = await api("/api/v1/admin/announcements");
+      const box = $("news");
+      box.innerHTML = "";
+      box.appendChild(table(["عنوان", "تاریخ", "ویژه", ""], data.items.map((n) => {
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => { await api("/api/v1/admin/announcements/" + n.id, { method: "DELETE" }); showNews(); };
+        return [n.title, n.jalali_date, n.is_special ? "بله" : "خیر", del];
+      })));
+    }
+    async function showFaq() {
+      const data = await api("/api/v1/admin/faqs");
+      const box = $("faq");
+      box.innerHTML = "";
+      box.appendChild(table(["سؤال", ""], data.items.map((n) => {
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => { await api("/api/v1/admin/faqs/" + n.id, { method: "DELETE" }); showFaq(); };
+        return [n.question, del];
+      })));
+    }
+    async function showSupport() {
+      const data = await api("/api/v1/admin/support/tickets");
+      const box = $("support");
+      box.innerHTML = "";
+      data.tickets.forEach((t) => {
+        const card = el("div", "card");
+        card.appendChild(el("strong", "", t.username + " · " + t.topic + " · " + t.status));
+        t.messages.forEach((m) => card.appendChild(el("p", "", (m.sender === "admin" ? "پشتیبان: " : "کاربر: ") + m.body)));
+        const input = document.createElement("input");
+        input.placeholder = "پاسخ";
+        const send = el("button", "primary", "ارسال");
+        send.onclick = async () => {
+          if (!input.value.trim()) return;
+          await api("/api/v1/admin/support/tickets/" + t.id + "/reply", { method: "POST", body: JSON.stringify({ body: input.value }) });
+          showSupport();
+        };
+        const close = el("button", "ghost", "بستن");
+        close.onclick = async () => { await api("/api/v1/admin/support/tickets/" + t.id + "/close", { method: "POST" }); showSupport(); };
+        const row = el("div", "row");
+        row.append(input, send, close);
+        card.appendChild(row);
+        box.appendChild(card);
+      });
+      if (!data.tickets.length) box.appendChild(el("p", "muted", "گفتگویی نیست"));
+    }
+    async function showDns() {
+      const data = await api("/api/v1/admin/dns");
+      const sites = await api("/api/v1/admin/sites");
+      const box = $("dns");
+      box.innerHTML = "";
+      box.appendChild(table(["نام", "گروه", "IP", ""], data.presets.map((d) => {
+        const edit = el("button", "", "ویرایش");
+        edit.onclick = () => {
+          const form = $("dns-form");
+          form.dataset.id = d.id;
+          form.name.value = d.name;
+          form.group_name.value = d.group_name === "game" || d.group_name === "sanction" ? d.group_name : "general";
+          form.primary_ip.value = d.primary_ip;
+          form.secondary_ip.value = d.secondary_ip || "";
+          $("dns-save").textContent = "ذخیره DNS";
+        };
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => { await api("/api/v1/admin/dns/" + d.id, { method: "DELETE" }); showDns(); };
+        const actions = el("div", "row");
+        actions.appendChild(edit);
+        actions.appendChild(del);
+        return [d.name, d.group_name, d.primary_ip + (d.secondary_ip ? " / " + d.secondary_ip : ""), actions];
+      })));
+      const siteBox = $("sites");
+      siteBox.innerHTML = "";
+      siteBox.appendChild(table(["عنوان", "دامنه", ""], sites.sites.map((s) => {
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => { await api("/api/v1/admin/sites/" + s.id, { method: "DELETE" }); showDns(); };
+        return [s.title, s.domain, del];
+      })));
+    }
+    async function showReports() {
+      const data = await api("/api/v1/admin/reports");
+      const box = $("reports");
+      box.innerHTML = "";
+      if (!data.reports.length) {
+        box.appendChild(el("p", "muted", "گزارشی ثبت نشده است"));
+      }
+      data.reports.forEach((item) => {
+        const card = el("div", "card");
+        const head = el("div", "row");
+        head.appendChild(el("b", "", item.report_type));
+        head.appendChild(el("span", "muted", item.created_at || ""));
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => {
+          $("report-err").textContent = "";
+          try {
+            await api("/api/v1/admin/reports/" + item.id, { method: "DELETE" });
+            await showReports();
+          } catch (err) { $("report-err").textContent = err.message; }
+        };
+        head.appendChild(del);
+        card.appendChild(head);
+        card.appendChild(el("p", "", (item.username || "بدون نام") + " · " + (item.device_model || "دستگاه نامشخص") + " · اندروید " + (item.android_version || "—") + " · نسخه " + (item.app_version || "—")));
+        card.appendChild(el("p", "", item.summary || ""));
+        const details = document.createElement("details");
+        details.appendChild(el("summary", "", "نمایش گزارش"));
+        const pre = document.createElement("pre");
+        pre.textContent = item.logs || "";
+        pre.style.whiteSpace = "pre-wrap";
+        details.appendChild(pre);
+        card.appendChild(details);
+        box.appendChild(card);
+      });
+      const requests = await api("/api/v1/admin/reseller-requests");
+      const requestBox = $("reseller-requests");
+      requestBox.innerHTML = "";
+      if (!requests.requests.length) requestBox.appendChild(el("p", "muted", "درخواستی ثبت نشده است."));
+      requests.requests.forEach((item) => {
+        const card = el("div", "card");
+        card.style.marginBottom = "10px";
+        const head = el("div", "row");
+        head.appendChild(el("b", "", (item.username || "کاربر") + " · " + (item.device_model || "دستگاه")));
+        const del = el("button", "danger", "حذف");
+        del.onclick = async () => {
+          await api("/api/v1/admin/reseller-requests/" + item.id, { method: "DELETE" });
+          await showReports();
+        };
+        head.appendChild(del);
+        card.appendChild(head);
+        card.appendChild(el("p", "muted", item.created_at || ""));
+        if (item.note) card.appendChild(el("p", "", item.note));
+        requestBox.appendChild(card);
+      });
+    }
+    async function showSettings() {
+      const data = await api("/api/v1/admin/settings");
+      const form = $("settings-form");
+      form.guest_login_enabled.checked = !!data.guest_login_enabled;
+      form.guest_quota_gb.value = data.guest_quota_gb ?? 2;
+      form.guest_days.value = data.guest_days ?? 2;
+      form.purchase_url.value = data.purchase_url || "";
+      form.support_url.value = data.support_url || "";
+      form.reseller_url.value = data.reseller_url || "";
+      form.support_whatsapp_url.value = data.support_whatsapp_url || "";
+      form.support_telegram_url.value = data.support_telegram_url || "";
+      form.support_instagram_url.value = data.support_instagram_url || "";
+    }
+    const pages = { dash: showDash, users: showUsers, servers: showServers, devices: showDevices, news: showNews, faq: showFaq, support: showSupport, reports: showReports, dns: showDns, settings: showSettings };
+    async function openPage(name) {
+      document.querySelectorAll("[data-view]").forEach((n) => n.classList.toggle("hidden", n.dataset.view !== name));
+      document.querySelectorAll("nav button[data-page]").forEach((n) => n.classList.toggle("active", n.dataset.page === name));
+      try { await pages[name](); } catch (e) { alert(e.message); }
+    }
+    document.querySelectorAll("nav button[data-page]").forEach((btn) => btn.onclick = () => openPage(btn.dataset.page));
+    $("logout").onclick = logout;
+    $("login-btn").onclick = async () => {
+      $("login-err").textContent = "";
+      try {
+        const data = await api("/api/v1/admin/login", { method: "POST", body: JSON.stringify({ username: $("admin-user").value, password: $("admin-pass").value }) });
+        token = data.access_token;
+        localStorage.setItem("solan_admin", token);
+        $("login").classList.add("hidden");
+        $("app").classList.remove("hidden");
+        openPage("dash");
+      } catch (e) { $("login-err").textContent = e.message; }
+    };
+    function formJson(form) {
+      const data = {};
+      new FormData(form).forEach((value, key) => { data[key] = value; });
+      form.querySelectorAll('input[type="checkbox"]').forEach((box) => { data[box.name] = box.checked; });
+      return data;
+    }
+    $("user-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const data = formJson(e.target);
+      data.expiry_days = Number(data.expiry_days || 30);
+      data.max_devices = Number(data.max_devices || 1);
+      data.unlimited = !data.traffic_limit_gb;
+      if (!data.unlimited) data.traffic_limit_gb = Number(data.traffic_limit_gb);
+      await api("/api/v1/admin/users", { method: "POST", body: JSON.stringify(data) });
+      e.target.reset();
+      showUsers();
+    };
+    $("delete-all-servers").onclick = async () => {
+      $("server-err").textContent = "";
+      try {
+        await api("/api/v1/admin/servers", { method: "DELETE" });
+        await showServers();
+      } catch (err) { $("server-err").textContent = err.message; }
+    };
+    $("delete-all-subscriptions").onclick = async () => {
+      $("server-err").textContent = "";
+      try {
+        await api("/api/v1/admin/subscriptions", { method: "DELETE" });
+        await showServers();
+      } catch (err) { $("server-err").textContent = err.message; }
+    };
+    $("server-form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/v1/admin/servers", { method: "POST", body: JSON.stringify(formJson(e.target)) });
+        e.target.reset();
+        showServers();
+      } catch (err) { $("server-err").textContent = err.message; }
+    };
+    $("import-url").onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api("/api/v1/admin/servers/import-url", { method: "POST", body: JSON.stringify(formJson(e.target)) }); showServers(); }
+      catch (err) { $("server-err").textContent = err.message; }
+    };
+    $("import-text").onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api("/api/v1/admin/servers/import-text", { method: "POST", body: JSON.stringify(formJson(e.target)) }); showServers(); }
+      catch (err) { $("server-err").textContent = err.message; }
+    };
+    $("news-form").onsubmit = async (e) => { e.preventDefault(); await api("/api/v1/admin/announcements", { method: "POST", body: JSON.stringify(formJson(e.target)) }); e.target.reset(); showNews(); };
+    $("faq-form").onsubmit = async (e) => { e.preventDefault(); const data = formJson(e.target); data.sort_order = 1; await api("/api/v1/admin/faqs", { method: "POST", body: JSON.stringify(data) }); e.target.reset(); showFaq(); };
+    $("dns-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const body = JSON.stringify(formJson(form));
+      if (form.dataset.id) await api("/api/v1/admin/dns/" + form.dataset.id, { method: "PUT", body });
+      else await api("/api/v1/admin/dns", { method: "POST", body });
+      form.dataset.id = "";
+      form.reset();
+      $("dns-save").textContent = "افزودن DNS";
+      showDns();
+    };
+    $("site-form").onsubmit = async (e) => { e.preventDefault(); await api("/api/v1/admin/sites", { method: "POST", body: JSON.stringify(formJson(e.target)) }); e.target.reset(); showDns(); };
+    $("delete-all-reports").onclick = async () => {
+      $("report-err").textContent = "";
+      try {
+        await api("/api/v1/admin/reports", { method: "DELETE" });
+        await showReports();
+      } catch (err) { $("report-err").textContent = err.message; }
+    };
+    $("settings-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const data = formJson(e.target);
+      data.guest_enabled = !!data.guest_login_enabled;
+      data.guest_quota_gb = Number(data.guest_quota_gb || 0);
+      data.guest_days = Number(data.guest_days || 0);
+      await api("/api/v1/admin/settings", { method: "PUT", body: JSON.stringify(data) });
+      alert("ذخیره شد");
+    };
+    if (token) { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); openPage("dash"); }
+  </script>
+</body>
+</html>

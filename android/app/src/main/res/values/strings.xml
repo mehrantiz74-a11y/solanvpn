@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SolanVPN</string>
+    <string name="tagline">تحریم‌شکن سریع و DNS اختصاصی صولان روی گوشی</string>
+    <string name="widget_description">ویجت صولان وی‌پی‌ان برای اتصال، قطع و عوض کردن کشور</string>
+    <string name="tile_label">صولان وی‌پی‌ان</string>
+</resources>

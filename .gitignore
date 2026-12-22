@@ -1,0 +1,11 @@
+.env
+*.db
+*.sqlite*
+.venv/
+__pycache__/
+android/build/
+android/app/build/
+android/.gradle/
+*.jks
+*.keystore
+local.properties
