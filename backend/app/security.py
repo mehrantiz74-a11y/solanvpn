@@ -10,12 +10,14 @@ import jwt
 
 def hash_password(password: str, rounds: int = 12) -> str:
     rounds = min(max(int(rounds), 4), 14)
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=rounds)).decode("utf-8")
+    # bcrypt accepts at most 72 bytes. Keep the historical truncation so existing hashes still verify.
+    secret = password.encode("utf-8")[:72]
+    return bcrypt.hashpw(secret, bcrypt.gensalt(rounds=rounds)).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+        return bcrypt.checkpw(password.encode("utf-8")[:72], password_hash.encode("utf-8"))
     except (ValueError, TypeError):
         return False
 
@@ -28,6 +30,7 @@ def create_token(
     username: str,
     device_id: str | None = None,
     hours: int = 24 * 30,
+    token_version: int | None = None,
 ) -> str:
     now = datetime.utcnow()
     payload = {
@@ -38,6 +41,8 @@ def create_token(
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=hours)).timestamp()),
     }
+    if token_version is not None:
+        payload["tv"] = int(token_version)
     token = jwt.encode(payload, secret, algorithm="HS256")
     if isinstance(token, bytes):
         return token.decode("utf-8")

@@ -27,6 +27,7 @@ def make_engine(settings: Settings):
         cursor = dbapi_conn.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
 
     return engine
@@ -39,18 +40,35 @@ def make_session_factory(engine) -> async_sessionmaker[AsyncSession]:
 async def init_models(engine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(_ensure_device_columns)
+        await conn.run_sync(_ensure_columns)
 
 
-def _ensure_device_columns(sync_conn) -> None:
-    rows = sync_conn.exec_driver_sql("PRAGMA table_info(devices)").fetchall()
-    names = {row[1] for row in rows}
+def _columns(sync_conn, table: str) -> set[str]:
+    rows = sync_conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+    return {row[1] for row in rows}
+
+
+def _ensure_columns(sync_conn) -> None:
+    names = _columns(sync_conn, "devices")
     if "push_token" not in names:
         sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN push_token VARCHAR(512) DEFAULT ''")
     if "os_version" not in names:
         sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN os_version VARCHAR(32) DEFAULT ''")
     if "app_version" not in names:
         sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN app_version VARCHAR(32) DEFAULT ''")
+    user_names = _columns(sync_conn, "users")
+    if "traffic_reset_epoch" not in user_names:
+        sync_conn.exec_driver_sql("ALTER TABLE users ADD COLUMN traffic_reset_epoch INTEGER DEFAULT 0")
+    admin_names = _columns(sync_conn, "admins")
+    if "token_version" not in admin_names:
+        sync_conn.exec_driver_sql("ALTER TABLE admins ADD COLUMN token_version INTEGER DEFAULT 0")
+
+
+async def begin_immediate(session: AsyncSession) -> None:
+    """Take the SQLite writer lock before reading counters that must not race."""
+    await session.commit()
+    connection = await session.connection()
+    await connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 async def session_dependency(request) -> AsyncIterator[AsyncSession]:

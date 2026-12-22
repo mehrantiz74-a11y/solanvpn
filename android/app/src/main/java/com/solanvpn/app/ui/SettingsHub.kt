@@ -22,7 +22,7 @@ object SettingsHub {
     fun hotspotSubtitle(on: Boolean): String = if (on) "روشن" else "خاموش"
 
     fun reportsSubtitle(version: String): String {
-        val clean = version.ifBlank { "2.0.2" }
+        val clean = version.ifBlank { "2.0.3" }
         return "خطاها، نسخهٔ $clean"
     }
 }

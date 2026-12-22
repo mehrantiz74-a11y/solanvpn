@@ -71,6 +71,7 @@ class HeartbeatIn(BaseModel):
     app_version: str = Field(default="", max_length=32)
     upload_bytes: int = Field(default=0, ge=0)
     download_bytes: int = Field(default=0, ge=0)
+    traffic_reset_epoch: int | None = Field(default=None, ge=0)
 
 
 class ResellerRequestIn(BaseModel):
@@ -81,6 +82,11 @@ class ResellerRequestIn(BaseModel):
 class AdminLoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+
+
+class AdminPasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class UserCreate(BaseModel):

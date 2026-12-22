@@ -66,6 +66,14 @@ async def current_admin(
     admin = await session.get(AdminUser, int(payload["sub"]))
     if admin is None:
         raise HTTPException(status_code=401, detail="مدیر پیدا نشد")
+    expected = int(admin.token_version or 0)
+    presented = payload.get("tv", 0)
+    try:
+        presented_version = int(presented)
+    except (TypeError, ValueError):
+        presented_version = -1
+    if presented_version != expected:
+        raise HTTPException(status_code=401, detail="نشست مدیر باطل شده است")
     return admin
 
 

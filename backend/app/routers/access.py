@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account import (
@@ -107,6 +107,7 @@ async def login_key(body: KeyLoginIn, request: Request, session: AsyncSession = 
 
 @router.post("/auth/link")
 async def login_link(body: LinkLoginIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    enforce_rate_limit(request, "mobile-link", 5)
     code = body.code.strip()
     if not code.isdigit() or len(code) != 8:
         raise HTTPException(status_code=400, detail="کد اتصال باید ۸ رقم باشد")
@@ -116,6 +117,17 @@ async def login_link(body: LinkLoginIn, request: Request, session: AsyncSession 
     user = await session.get(User, row.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=403, detail="اشتراک این کد فعال نیست")
+    consumed = await session.execute(
+        update(DeviceLinkCode)
+        .where(
+            DeviceLinkCode.id == row.id,
+            DeviceLinkCode.used_at.is_(None),
+            DeviceLinkCode.expires_at > utcnow(),
+        )
+        .values(used_at=utcnow())
+    )
+    if consumed.rowcount != 1:
+        raise HTTPException(status_code=400, detail="کد اتصال معتبر نیست یا منقضی شده است")
     device = await register_device(
         session,
         user,

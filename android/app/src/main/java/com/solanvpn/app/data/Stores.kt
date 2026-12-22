@@ -234,6 +234,7 @@ class CacheStore(context: Context) {
                     .put("referral_code", account.referralCode)
                     .put("referred", account.referred)
                     .put("used_bytes", account.usedBytes)
+                    .put("traffic_reset_epoch", account.trafficResetEpoch)
                     .put("traffic_limit_bytes", account.trafficLimitBytes ?: JSONObject.NULL)
                     .put("created_at", account.createdAt)
                     .put("traffic_limit_gb", account.trafficLimitGb ?: JSONObject.NULL),
@@ -268,6 +269,7 @@ class CacheStore(context: Context) {
                     referralCode = account.optString("referral_code"),
                     referred = account.optBoolean("referred"),
                     usedBytes = account.optLong("used_bytes"),
+                    trafficResetEpoch = account.optLong("traffic_reset_epoch"),
                     trafficLimitBytes = if (account.isNull("traffic_limit_bytes")) null else account.optLong("traffic_limit_bytes"),
                     createdAt = account.optString("created_at"),
                     trafficLimitGb = if (account.isNull("traffic_limit_gb")) null else account.optDouble("traffic_limit_gb"),

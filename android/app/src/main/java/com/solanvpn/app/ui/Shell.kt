@@ -1001,7 +1001,7 @@ private fun deviceSeenLabel(raw: String): String {
 private fun SettingsTab(state: UiState, actions: ShellActions) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.2" }
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.3" }
     }
     val hotspotOn = state.lanShareOn() || state.localHotspotOn
     Column(

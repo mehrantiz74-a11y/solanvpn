@@ -14,6 +14,8 @@ data class UsageCounters(
     val lifetimeDown: Long = 0L,
     val reportedUp: Long = 0L,
     val reportedDown: Long = 0L,
+    val account: String = "",
+    val epoch: Long = 0L,
 ) {
     val lifetimeTotal: Long get() = lifetimeUp + lifetimeDown
     val reportedTotal: Long get() = reportedUp + reportedDown
@@ -69,6 +71,8 @@ object UsageLedger {
                 lifetimeDown = json.optLong("lifetimeDown"),
                 reportedUp = json.optLong("reportedUp"),
                 reportedDown = json.optLong("reportedDown"),
+                account = json.optString("account"),
+                epoch = json.optLong("epoch"),
             )
         } catch (_: Throwable) {
             UsageCounters()
@@ -82,6 +86,8 @@ object UsageLedger {
             .put("lifetimeDown", counters.lifetimeDown)
             .put("reportedUp", counters.reportedUp)
             .put("reportedDown", counters.reportedDown)
+            .put("account", counters.account)
+            .put("epoch", counters.epoch)
         val file = File(context.filesDir, FILE)
         val tmp = File(context.filesDir, "$FILE.tmp")
         tmp.writeText(json.toString())
@@ -101,5 +107,30 @@ object UsageLedger {
         val next = read(context).markReported(up, down)
         write(context, next)
         return next
+    }
+
+    fun rebound(current: UsageCounters, account: String, epoch: Long): UsageCounters {
+        val cleanAccount = account.trim()
+        if (cleanAccount.isBlank()) return current
+        val switched = current.account.isNotBlank() && current.account != cleanAccount
+        val reset = epoch > current.epoch && current.epoch >= 0L && current.account.isNotBlank()
+        if (switched || reset) {
+            return UsageCounters(account = cleanAccount, epoch = epoch.coerceAtLeast(0L))
+        }
+        return current.copy(account = cleanAccount, epoch = maxOf(current.epoch, epoch.coerceAtLeast(0L)))
+    }
+
+    @Synchronized
+    fun bindAccount(context: Context, account: String, epoch: Long): UsageCounters {
+        val next = rebound(read(context), account, epoch)
+        write(context, next)
+        return next
+    }
+
+    @Synchronized
+    fun clear(context: Context) {
+        write(context, UsageCounters())
+        val file = File(context.filesDir, FILE)
+        if (file.exists()) file.delete()
     }
 }

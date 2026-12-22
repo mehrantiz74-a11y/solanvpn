@@ -35,6 +35,18 @@ object VpnConnectPolicy {
         if (!desired && local.phase == VpnPhase.Disconnected && disk != null && disk.phase != VpnPhase.Disconnected && disk.phase != VpnPhase.Error) {
             if (disk.seq <= local.seq || local.seq == 0L) return local
         }
+        // A user disconnect stays disconnected even if another VPN app keeps TRANSPORT_VPN up.
+        if (!desired && (local.phase == VpnPhase.Disconnected || local.phase == VpnPhase.Disconnecting || local.phase == VpnPhase.Error)) {
+            if (local.phase == VpnPhase.Disconnecting && disk?.phase == VpnPhase.Disconnected) {
+                return disk
+            }
+            if (local.phase != VpnPhase.Disconnecting || disk == null || disk.seq <= local.seq || disk.phase == VpnPhase.Connecting || disk.phase == VpnPhase.Connected) {
+                return if (local.phase == VpnPhase.Disconnecting) local else local.copy(phase = VpnPhase.Disconnected, message = "", up = 0L, down = 0L, since = 0L)
+            }
+        }
+        if (local.phase == VpnPhase.Disconnecting && disk != null && (disk.phase == VpnPhase.Connecting || disk.phase == VpnPhase.Connected) && disk.seq <= local.seq) {
+            return local
+        }
         if (disk == null) {
             if (!osVpn && local.phase == VpnPhase.Connected) {
                 return local.copy(phase = VpnPhase.Disconnected, message = "", up = 0L, down = 0L, since = 0L)

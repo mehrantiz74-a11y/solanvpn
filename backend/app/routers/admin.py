@@ -6,7 +6,7 @@ import hashlib
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account import admin_user_payload, apply_traffic_delta, bytes_from_gb, ensure_identity, expiry_from, isoformat, unblock_owned_device
@@ -21,6 +21,7 @@ from app.models import (
     DeviceLinkCode,
     DnsPreset,
     Faq,
+    GuestDeviceGrant,
     RoutedSite,
     Server,
     Setting,
@@ -35,6 +36,7 @@ from app.models import (
 from app.parsers import parse_line
 from app.schemas import (
     AdminLoginIn,
+    AdminPasswordIn,
     AnnouncementIn,
     DnsPresetIn,
     FaqIn,
@@ -48,6 +50,7 @@ from app.schemas import (
     UserUpdate,
 )
 from app.security import create_token, hash_password, verify_password
+from app.ssrf import assert_public_http_url
 from app.subscriptions import apply_text, fetch_text, touch_source
 
 router = APIRouter(prefix="/api/v1/admin")
@@ -60,6 +63,7 @@ def _admin_token(request: Request, admin: AdminUser) -> str:
         role="admin",
         username=admin.username,
         hours=12,
+        token_version=int(admin.token_version or 0),
     )
 
 
@@ -77,6 +81,21 @@ async def login(body: AdminLoginIn, request: Request, session: AsyncSession = De
     admin = await session.scalar(select(AdminUser).where(AdminUser.username == body.username.strip()))
     if admin is None or not verify_password(body.password, admin.password_hash):
         raise HTTPException(status_code=401, detail="نام کاربری یا رمز عبور مدیر نادرست است")
+    return {"access_token": _admin_token(request, admin), "token_type": "bearer", "username": admin.username}
+
+
+@router.post("/password")
+async def change_password(
+    body: AdminPasswordIn,
+    request: Request,
+    admin: AdminUser = Depends(current_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if not verify_password(body.current_password, admin.password_hash):
+        raise HTTPException(status_code=401, detail="رمز فعلی مدیر نادرست است")
+    admin.password_hash = hash_password(body.new_password, request.app.state.settings.bcrypt_rounds)
+    admin.token_version = int(admin.token_version or 0) + 1
+    await session.flush()
     return {"access_token": _admin_token(request, admin), "token_type": "bearer", "username": admin.username}
 
 
@@ -208,12 +227,12 @@ async def reset_traffic(
     if user is None:
         raise HTTPException(status_code=404, detail="کاربر پیدا نشد")
     user.used_bytes = 0
+    user.traffic_reset_epoch = int(user.traffic_reset_epoch or 0) + 1
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id))).all()
     for device in devices:
         device.upload_bytes = 0
         device.download_bytes = 0
-        device.last_upload_report = 0
-        device.last_download_report = 0
+        # Keep the high-water mark so the next lifetime heartbeat cannot recharge old bytes.
     return admin_user_payload(user)
 
 
@@ -226,6 +245,15 @@ async def delete_user(
     user = await session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="کاربر پیدا نشد")
+    await session.execute(update(User).where(User.referred_by_id == user.id).values(referred_by_id=None))
+    ticket_ids = (await session.scalars(select(SupportTicket.id).where(SupportTicket.user_id == user.id))).all()
+    if ticket_ids:
+        await session.execute(delete(SupportMessage).where(SupportMessage.ticket_id.in_(ticket_ids)))
+    await session.execute(delete(SupportTicket).where(SupportTicket.user_id == user.id))
+    await session.execute(delete(DeviceLinkCode).where(DeviceLinkCode.user_id == user.id))
+    await session.execute(delete(Device).where(Device.user_id == user.id))
+    await session.execute(delete(GuestDeviceGrant).where(GuestDeviceGrant.user_id == user.id))
+    await session.execute(delete(ResellerRequest).where(ResellerRequest.user_id == user.id))
     await session.delete(user)
     return {"ok": True}
 
@@ -352,8 +380,10 @@ async def import_url(
     _: AdminUser = Depends(current_admin),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    if not body.url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="آدرس اشتراک باید با http شروع شود")
+    try:
+        assert_public_http_url(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="آدرس اشتراک مجاز نیست") from exc
     try:
         text = await fetch_text(body.url)
     except Exception as exc:

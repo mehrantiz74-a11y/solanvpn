@@ -137,19 +137,19 @@ def test_servers_import_devices_limits_and_news(client, monkeypatch):
         json={"name": "off", "config_uri": VLESS.replace("fi.example.com", "off.example.com"), "is_active": False},
     )
     assert hidden.status_code == 200
-    listed = client.get("/api/v1/servers", headers=auth).json()["servers"]
-    assert len(listed) == 1
-    assert listed[0]["host"] == "fi.example.com"
+    blocked_servers = client.get("/api/v1/servers", headers=auth)
+    assert blocked_servers.status_code == 403
+    assert "منقضی" in blocked_servers.json()["detail"]
     assert client.get("/api/v1/servers").status_code == 401
 
     blob = base64.b64encode((VLESS.replace("fi.example.com", "sub.example.com") + "\n").encode()).decode()
 
     async def fake_fetch(url: str) -> str:
-        assert url.startswith("https://example.com/")
+        assert url.startswith("https://1.1.1.1/")
         return blob
 
     monkeypatch.setattr("app.routers.admin.fetch_text", fake_fetch)
-    imported = client.post("/api/v1/admin/servers/import-url", headers=headers, json={"url": "https://example.com/sub", "name": "xui"})
+    imported = client.post("/api/v1/admin/servers/import-url", headers=headers, json={"url": "https://1.1.1.1/sub", "name": "xui"})
     assert imported.status_code == 200, imported.text
     assert imported.json()["imported"] == 1
     synced = client.post(f"/api/v1/admin/subscriptions/{imported.json()['subscription_id']}/sync", headers=headers)
@@ -383,14 +383,14 @@ def test_admin_deletes_one_and_all_servers_and_subscriptions(client, monkeypatch
     blob = base64.b64encode((VLESS.replace("fi.example.com", "sub.example.com") + "\n").encode()).decode()
 
     async def fake_fetch(url: str) -> str:
-        assert url.startswith("https://example.com/")
+        assert url.startswith("https://1.1.1.1/")
         return blob
 
     monkeypatch.setattr("app.routers.admin.fetch_text", fake_fetch)
     imported = client.post(
         "/api/v1/admin/servers/import-url",
         headers=headers,
-        json={"url": "https://example.com/sub", "name": "xui"},
+        json={"url": "https://1.1.1.1/sub", "name": "xui"},
     )
     assert imported.status_code == 200, imported.text
     sub_id = imported.json()["subscription_id"]
@@ -409,7 +409,7 @@ def test_admin_deletes_one_and_all_servers_and_subscriptions(client, monkeypatch
     again = client.post(
         "/api/v1/admin/servers/import-url",
         headers=headers,
-        json={"url": "https://example.com/sub-two", "name": "xui-two"},
+        json={"url": "https://1.1.1.1/sub-two", "name": "xui-two"},
     )
     assert again.status_code == 200, again.text
     wiped_subs = client.delete("/api/v1/admin/subscriptions", headers=headers)

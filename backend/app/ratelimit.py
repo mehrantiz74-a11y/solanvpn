@@ -24,13 +24,25 @@ class RateLimiter:
         return True
 
 
+def client_ip(request: Request) -> str:
+    # Nginx overwrites X-Real-IP with the TCP peer. X-Forwarded-For is client-controlled.
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip and "," not in real_ip and " " not in real_ip:
+        return real_ip
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
 def client_key(request: Request, scope: str) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    host = forwarded or (request.client.host if request.client else "unknown")
-    return f"{scope}:{host}"
+    return f"{scope}:{client_ip(request)}"
 
 
 def enforce_rate_limit(request: Request, scope: str, limit: int, window_seconds: float = 600.0) -> None:
+    enforce_rate_limit_key(request, client_key(request, scope), limit, window_seconds)
+
+
+def enforce_rate_limit_key(request: Request, key: str, limit: int, window_seconds: float = 600.0) -> None:
     limiter: RateLimiter = request.app.state.limiter
-    if not limiter.allow(client_key(request, scope), limit, window_seconds):
+    if not limiter.allow(key, limit, window_seconds):
         raise HTTPException(status_code=429, detail="تعداد درخواست‌ها زیاد است؛ کمی بعد دوباره تلاش کنید")

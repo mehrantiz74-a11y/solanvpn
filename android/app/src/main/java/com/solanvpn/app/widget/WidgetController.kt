@@ -59,7 +59,6 @@ object WidgetController {
         val phase = when {
             disk?.phase == VpnPhase.Connected && !osVpn -> VpnPhase.Disconnected
             disk != null -> disk.phase
-            osVpn -> VpnPhase.Connected
             else -> VpnPhase.Disconnected
         }
         val status = when (phase) {

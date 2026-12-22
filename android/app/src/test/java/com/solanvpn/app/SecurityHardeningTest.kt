@@ -17,7 +17,7 @@ class SecurityHardeningTest {
     fun androidSourcesContainNoAdminRoutesOrSecrets() {
         val roots = listOf(File("src/main"), File("app/src/main"), File("../app/src/main"))
         val root = roots.firstOrNull { it.isDirectory } ?: error("android sources not found")
-        val forbidden = listOf("/api/v1/admin", "/admin", "admin_password", "[redacted]", "SOLAN_ADMIN_PASSWORD")
+        val forbidden = listOf("/api/v1/admin", "/admin", "admin_password", "SolanVPN@Admin", "SOLAN_ADMIN_PASSWORD")
         val hits = mutableListOf<String>()
         root.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "xml", "json", "properties") }.forEach { file ->
             val text = file.readText()
@@ -26,6 +26,42 @@ class SecurityHardeningTest {
             }
         }
         assertTrue(hits.joinToString(), hits.isEmpty())
+    }
+
+    @Test
+    fun usageAuthAndTunnelSourcesEncryptTokensAndCaptureIpv6() {
+        val roots = listOf(File("src/main"), File("app/src/main"), File("../app/src/main"))
+        val root = roots.firstOrNull { it.isDirectory } ?: error("android sources not found")
+        val auth = root.walkTopDown().first { it.name == "UsageFlush.kt" }.readText()
+        assertTrue(auth.contains("KeyVault.cipher"))
+        assertFalse(auth.contains("tmp.writeText"))
+        val service = root.walkTopDown().first { it.name == "SolanVpnService.kt" }.readText()
+        assertTrue(service.contains("fd00:1:fd00::1"))
+        assertTrue(service.contains("addRoute(\"::\", 0)"))
+        val viewModel = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
+        assertTrue(viewModel.contains("UsageFlush.clearSession"))
+        assertTrue(viewModel.contains("UsageFlush.report"))
+        assertTrue(viewModel.contains("UsageLedger.clear"))
+        assertTrue(auth.contains("usage-report.lock"))
+        assertTrue(auth.contains("trafficResetEpoch = counters.epoch"))
+    }
+
+    @Test
+    fun xrayRoutesIpv6ThroughTheProxyForBuiltAndImportedConfigs() {
+        val link = com.solanvpn.app.vpn.LinkParser.parse(
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality&pbk=PUBLIC&sid=ab&type=tcp",
+        )!!
+        val built = com.solanvpn.app.vpn.XrayConfig.proxy(link, listOf("1.1.1.1"), blockAds = true)
+        assertTrue(built.contains("::/0"))
+        assertTrue(built.contains("\"outboundTag\":\"proxy\""))
+        val raw = com.solanvpn.app.vpn.LinkParser.parse(
+            """{"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"address":"example.com","port":443,"id":"11111111-1111-1111-1111-111111111111"}}],"routing":{"rules":[{"type":"field","network":"tcp,udp","outboundTag":"direct"}]}}""",
+        )!!
+        val imported = com.solanvpn.app.vpn.XrayConfig.proxy(raw, listOf("1.1.1.1"))
+        val rules = org.json.JSONObject(imported).getJSONObject("routing").getJSONArray("rules")
+        val first = rules.getJSONObject(0)
+        assertEquals("::/0", first.getJSONArray("ip").getString(0))
+        assertEquals("proxy", first.getString("outboundTag"))
     }
 
     @Test

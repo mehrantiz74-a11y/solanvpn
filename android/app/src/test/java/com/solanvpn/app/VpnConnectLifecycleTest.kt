@@ -86,6 +86,58 @@ class VpnConnectLifecycleTest {
     }
 
     @Test
+    fun userDisconnectIgnoresAnotherAppsVpnTransport() {
+        val local = VpnStatus(phase = VpnPhase.Disconnected, seq = 80L, at = 9_000L)
+        val disk = VpnStatus(phase = VpnPhase.Connected, seq = 70L, at = 8_500L)
+        val merged = VpnConnectPolicy.merge(local, disk, osVpn = true, desired = false, connectStartedAt = 0L, now = 9_100L)
+        assertEquals(VpnPhase.Disconnected, merged.phase)
+    }
+
+    @Test
+    fun disconnectingStateIsNotReplacedByAStaleConnect() {
+        val local = VpnStatus(phase = VpnPhase.Disconnecting, seq = 90L, at = 9_200L)
+        val disk = VpnStatus(phase = VpnPhase.Connecting, seq = 85L, at = 9_100L)
+        val merged = VpnConnectPolicy.merge(local, disk, osVpn = true, desired = false, connectStartedAt = 0L, now = 9_300L)
+        assertEquals(VpnPhase.Disconnecting, merged.phase)
+    }
+
+    @Test
+    fun usageLedgerClearsWhenTheAccountOrResetEpochChanges() {
+        val previous = UsageCounters(lifetimeUp = 4_000L, lifetimeDown = 6_000L, reportedUp = 4_000L, reportedDown = 6_000L, account = "alice", epoch = 1L)
+        val switched = UsageLedger.rebound(previous, "bob", 1L)
+        assertEquals(0L, switched.lifetimeTotal)
+        assertEquals("bob", switched.account)
+        val reset = UsageLedger.rebound(previous, "alice", 2L)
+        assertEquals(0L, reset.lifetimeUp)
+        assertEquals(0L, reset.lifetimeDown)
+        assertEquals(2L, reset.epoch)
+        val same = UsageLedger.rebound(previous, "alice", 1L)
+        assertEquals(10_000L, same.lifetimeTotal)
+    }
+
+    @Test
+    fun inactiveAccountsAndDisconnectFlagStopTheTunnel() {
+        assertTrue(com.solanvpn.app.vpn.AccountGuard.shouldDisconnect("limited", false))
+        assertTrue(com.solanvpn.app.vpn.AccountGuard.shouldDisconnect("expired", false))
+        assertTrue(com.solanvpn.app.vpn.AccountGuard.shouldDisconnect("disabled", false))
+        assertTrue(com.solanvpn.app.vpn.AccountGuard.shouldDisconnect("active", true))
+        assertFalse(com.solanvpn.app.vpn.AccountGuard.shouldDisconnect("active", false))
+        assertEquals("حجم اشتراک تمام شد", com.solanvpn.app.vpn.AccountGuard.message("limited"))
+        assertEquals("اشتراک منقضی شده است", com.solanvpn.app.vpn.AccountGuard.message("expired"))
+        assertEquals("حساب غیرفعال شده است", com.solanvpn.app.vpn.AccountGuard.message("disabled"))
+    }
+
+    @Test
+    fun freshLoginDropsLifetimeBytesEvenWhenTheOldLedgerHasNoAccountName() {
+        val legacy = UsageCounters(lifetimeUp = 8_000L, lifetimeDown = 2_000L, reportedUp = 8_000L, reportedDown = 2_000L)
+        val kept = UsageLedger.rebound(legacy, "carol", 0L)
+        assertEquals(10_000L, kept.lifetimeTotal)
+        val cleared = UsageCounters(account = "carol", epoch = 0L)
+        assertEquals(0L, cleared.lifetimeTotal)
+        assertEquals("carol", cleared.account)
+    }
+
+    @Test
     fun usageDeltasDoNotDoubleCountAndSurviveOfflineRetry() {
         val parsed = UsageLedger.parseDeltas("proxy,uplink,100;proxy,downlink,40;direct,uplink,5;")
         assertEquals(105L, parsed.first)

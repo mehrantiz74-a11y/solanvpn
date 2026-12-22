@@ -395,7 +395,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             AnnounceSession.save(getApplication(), snap.apiBase, result.token)
             AnnouncementListener.start(getApplication())
             PushRegistration.start(getApplication())
-            val servers = withContext(Dispatchers.IO) { api.servers(snap.apiBase, result.token) }
+            com.solanvpn.app.vpn.UsageLedger.clear(getApplication())
+            com.solanvpn.app.vpn.UsageLedger.bindAccount(getApplication(), result.account.username, result.account.trafficResetEpoch)
+            val servers = withContext(Dispatchers.IO) { serversOrEmpty(snap.apiBase, result.token) }
             cache.save(CachedSession(result.token, snap.apiBase, result.account, servers))
             _state.update {
                 it.copy(
@@ -431,6 +433,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.update { it[PrefsStore.Keys.token] = "" }
             AnnounceSession.clear(getApplication())
             cache.clear()
+            com.solanvpn.app.vpn.UsageFlush.clearSession(getApplication())
             heartbeat?.cancel()
             _state.update {
                 UiState(
@@ -517,7 +520,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refresh(base: String, token: String, seen: Long): Boolean {
         return try {
             val account = withContext(Dispatchers.IO) { api.account(base, token) }
-            val servers = withContext(Dispatchers.IO) { api.servers(base, token) }
+            com.solanvpn.app.vpn.UsageLedger.bindAccount(getApplication(), account.username, account.trafficResetEpoch)
+            val servers = withContext(Dispatchers.IO) { serversOrEmpty(base, token) }
             val devices = withContext(Dispatchers.IO) { runCatching { api.devices(base, token) }.getOrDefault(emptyList()) }
             val news = withContext(Dispatchers.IO) { runCatching { api.news(base, token, seen) }.getOrDefault(0 to emptyList()) }
             val faqs = withContext(Dispatchers.IO) { runCatching { api.faq(base, token) }.getOrDefault(emptyList()) }
@@ -662,38 +666,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val deviceId = prefs.current().deviceId
                 if (snap.apiBase.isBlank() || token.isBlank() || snap.boot != Boot.App) continue
                 com.solanvpn.app.vpn.UsageAuth.write(getApplication(), snap.apiBase, token, deviceId)
-                val ledger = com.solanvpn.app.vpn.UsageLedger.read(getApplication())
-                val account = withContext(Dispatchers.IO) {
-                    runCatching {
-                        api.heartbeat(
-                            snap.apiBase,
-                            token,
-                            deviceId,
-                            deviceModel(),
-                            ledger.lifetimeUp,
-                            ledger.lifetimeDown,
-                            Build.VERSION.RELEASE.orEmpty(),
-                            appVersion(),
-                        )
-                    }.getOrNull()
+                val beat = withContext(Dispatchers.IO) {
+                    runCatching { com.solanvpn.app.vpn.UsageFlush.report(getApplication()) }.getOrNull()
                 }
-                if (account != null) {
-                    com.solanvpn.app.vpn.UsageLedger.markReported(getApplication(), ledger.lifetimeUp, ledger.lifetimeDown)
+                if (beat != null) {
+                    val account = beat.account
+                    val ledger = com.solanvpn.app.vpn.UsageLedger.read(getApplication())
                     reportedSession = ledger.lifetimeTotal
                     val base = snap.apiBase
-                    val servers = _state.value.servers
+                    val servers = if (com.solanvpn.app.vpn.AccountGuard.shouldDisconnect(account.status, beat.disconnect)) {
+                        emptyList()
+                    } else {
+                        _state.value.servers
+                    }
                     cache.save(com.solanvpn.app.data.CachedSession(token, base, account, servers))
                     _state.update {
                         it.copy(
                             account = account,
+                            servers = servers,
                             accountFetchedAt = System.currentTimeMillis(),
                             reportedSessionBytes = ledger.lifetimeTotal,
-                            unflushedBytes = com.solanvpn.app.vpn.UsageLedger.read(getApplication()).unflushed(),
+                            unflushedBytes = ledger.unflushed(),
                         )
                     }
-                    if (account.status == "limited" && (_state.value.phase == VpnPhase.Connected || _state.value.phase == VpnPhase.Connecting)) {
+                    if (com.solanvpn.app.vpn.AccountGuard.shouldDisconnect(account.status, beat.disconnect) &&
+                        (_state.value.phase == VpnPhase.Connected || _state.value.phase == VpnPhase.Connecting)
+                    ) {
                         disconnect()
-                        _state.update { it.copy(error = "حجم اشتراک تمام شد") }
+                        _state.update { it.copy(error = com.solanvpn.app.vpn.AccountGuard.message(account.status)) }
                     }
                 } else {
                     refreshUsageFromLedger()
@@ -704,8 +704,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connectSelected(mode: String = "proxy", replace: Boolean = false) {
         val snap = _state.value
-        if (snap.account?.status == "limited") {
-            _state.update { it.copy(error = "حجم اشتراک تمام شد") }
+        val accountStatus = snap.account?.status.orEmpty()
+        if (com.solanvpn.app.vpn.AccountGuard.shouldDisconnect(accountStatus, false)) {
+            _state.update { it.copy(error = com.solanvpn.app.vpn.AccountGuard.message(accountStatus)) }
             return
         }
         if (!replace && snap.phase == VpnPhase.Connecting) {
@@ -834,6 +835,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             selectServerNow(best.id)
             connectSelected("proxy", replace = tunnelLive())
+        }
+    }
+
+    private fun serversOrEmpty(base: String, token: String): List<com.solanvpn.app.data.ServerNode> {
+        return try {
+            api.servers(base, token)
+        } catch (error: com.solanvpn.app.data.ApiException) {
+            if (error.status == 403) emptyList() else throw error
         }
     }
 
@@ -1623,7 +1632,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun appVersion(): String = runCatching {
         getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "2.0.2" }
+    }.getOrNull().orEmpty().ifBlank { "2.0.3" }
 
     override fun onCleared() {
         announcements?.cancel()

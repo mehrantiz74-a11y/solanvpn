@@ -20,7 +20,7 @@ object CrashGuard {
                     error.printStackTrace(PrintWriter(trace))
                     val version = runCatching {
                         app.packageManager.getPackageInfo(app.packageName, 0).versionName
-                    }.getOrNull().orEmpty().ifBlank { "2.0.2" }
+                    }.getOrNull().orEmpty().ifBlank { "2.0.3" }
                     DiagnosticStore(app).record(
                         type = "crash",
                         summary = LogSanitizer.sanitize("${error.javaClass.simpleName}: ${error.message.orEmpty()}", 240),

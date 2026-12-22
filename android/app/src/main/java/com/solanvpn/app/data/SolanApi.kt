@@ -91,7 +91,7 @@ class SolanApi(
         }
     }
 
-    fun heartbeat(base: String, token: String, deviceId: String, model: String, up: Long, down: Long, osVersion: String = "", appVersion: String = ""): Account {
+    fun heartbeat(base: String, token: String, deviceId: String, model: String, up: Long, down: Long, osVersion: String = "", appVersion: String = "", trafficResetEpoch: Long = 0L): HeartbeatResult {
         val body = JSONObject()
             .put("device_id", deviceId)
             .put("device_model", model)
@@ -99,7 +99,15 @@ class SolanApi(
             .put("app_version", appVersion)
             .put("upload_bytes", up)
             .put("download_bytes", down)
-        return accountOf(call(base, "/api/v1/devices/heartbeat", "POST", token, body).optJSONObject("account") ?: JSONObject())
+            .put("traffic_reset_epoch", trafficResetEpoch)
+        val json = call(base, "/api/v1/devices/heartbeat", "POST", token, body)
+        val account = accountOf(json.optJSONObject("account") ?: JSONObject())
+        val epoch = if (json.has("traffic_reset_epoch")) json.optLong("traffic_reset_epoch") else account.trafficResetEpoch
+        return HeartbeatResult(
+            account = account.copy(trafficResetEpoch = epoch),
+            disconnect = json.optBoolean("disconnect"),
+            trafficResetEpoch = epoch,
+        )
     }
 
     fun revokeDevice(base: String, token: String, deviceRowId: Long) {
@@ -276,6 +284,7 @@ class SolanApi(
         referred = json.optBoolean("referred"),
         usedBytes = json.optLong("used_bytes"),
         trafficLimitBytes = if (json.isNull("traffic_limit_bytes")) null else json.optLong("traffic_limit_bytes"),
+        trafficResetEpoch = json.optLong("traffic_reset_epoch"),
         createdAt = json.optString("created_at"),
     )
 

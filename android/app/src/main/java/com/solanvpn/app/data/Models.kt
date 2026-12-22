@@ -19,7 +19,14 @@ data class Account(
     val referred: Boolean = false,
     val usedBytes: Long = 0L,
     val trafficLimitBytes: Long? = null,
+    val trafficResetEpoch: Long = 0L,
     val createdAt: String = "",
+)
+
+data class HeartbeatResult(
+    val account: Account,
+    val disconnect: Boolean = false,
+    val trafficResetEpoch: Long = 0L,
 )
 
 data class ServerNode(

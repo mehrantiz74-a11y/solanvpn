@@ -82,6 +82,7 @@ def account_payload(user: User) -> dict:
         "referred": bool(user.referred_by_id),
         "used_bytes": int(user.used_bytes or 0),
         "traffic_limit_bytes": user.traffic_limit_bytes,
+        "traffic_reset_epoch": int(user.traffic_reset_epoch or 0),
         "created_at": isoformat(user.created_at),
     }
 

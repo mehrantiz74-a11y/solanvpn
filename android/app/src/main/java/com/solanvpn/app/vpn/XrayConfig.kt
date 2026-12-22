@@ -88,6 +88,12 @@ object XrayConfig {
                 .put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
                 .put("outboundTag", "direct"),
         )
+        rules.put(
+            JSONObject()
+                .put("type", "field")
+                .put("ip", JSONArray().put("::/0"))
+                .put("outboundTag", "proxy"),
+        )
         if (blockAds) {
             val ads = JSONArray()
             AD_DOMAINS.forEach { ads.put("domain:$it") }
@@ -143,8 +149,9 @@ object XrayConfig {
             }
             if (!hasBlock) outbounds.put(JSONObject().put("protocol", "blackhole").put("tag", "block"))
         }
+        val routing = full.optJSONObject("routing") ?: JSONObject().put("domainStrategy", "AsIs")
+        val rules = if (onlyDomains.isNotEmpty() || blockAds) JSONArray() else (routing.optJSONArray("rules") ?: JSONArray())
         if (onlyDomains.isNotEmpty() || blockAds) {
-            val rules = JSONArray()
             if (blockAds) {
                 val ads = JSONArray()
                 AD_DOMAINS.forEach { ads.put("domain:$it") }
@@ -158,10 +165,24 @@ object XrayConfig {
                 }
                 rules.put(JSONObject().put("type", "field").put("domain", domains).put("outboundTag", "proxy"))
                 rules.put(JSONObject().put("type", "field").put("network", "tcp,udp").put("outboundTag", "direct"))
+            } else {
+                rules.put(JSONObject().put("type", "field").put("network", "tcp,udp").put("outboundTag", "proxy"))
             }
-            full.put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
         }
+        full.put("routing", routing.put("rules", withIpv6Proxy(rules)))
         return full.toString()
+    }
+
+    private fun withIpv6Proxy(rules: JSONArray): JSONArray {
+        val ordered = JSONArray()
+        ordered.put(JSONObject().put("type", "field").put("ip", JSONArray().put("::/0")).put("outboundTag", "proxy"))
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            val ips = rule.optJSONArray("ip")
+            val onlyIpv6 = ips != null && ips.length() == 1 && ips.optString(0) == "::/0"
+            if (!onlyIpv6) ordered.put(rule)
+        }
+        return ordered
     }
 
     private fun appendLanInbounds(inbounds: JSONArray, allowLan: Boolean, lanPort: Int) {

@@ -8,16 +8,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Server, SubscriptionSource, utcnow
 from app.parsers import ParsedLink, parse_subscription
+from app.ssrf import assert_public_http_url
 
 
 async def fetch_text(url: str, timeout: float = 20.0) -> str:
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, trust_env=False) as client:
-        response = await client.get(url)
-        response.raise_for_status()
-        text = response.text
-    if len(text) > 2_000_000:
-        raise ValueError("subscription is too large")
-    return text
+    current = url
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+        for _ in range(4):
+            assert_public_http_url(current)
+            response = await client.get(current)
+            if response.is_redirect:
+                location = response.headers.get("location") or ""
+                if not location:
+                    raise ValueError("redirect without location")
+                current = str(response.url.join(location))
+                continue
+            response.raise_for_status()
+            text = response.text
+            if len(text) > 2_000_000:
+                raise ValueError("subscription is too large")
+            return text
+    raise ValueError("too many redirects")
 
 
 async def upsert_link(

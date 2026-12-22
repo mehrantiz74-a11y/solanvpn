@@ -309,6 +309,10 @@ class SolanVpnService : VpnService() {
             .setMtu(1500)
             .addAddress("10.188.0.2", 32)
             .addRoute("0.0.0.0", 0)
+        runCatching {
+            builder.addAddress("fd00:1:fd00::1", 128)
+            builder.addRoute("::", 0)
+        }
         val resolvers = dns.filter { it.isNotBlank() }.ifEmpty { listOf("1.1.1.1") }
         resolvers.forEach { builder.addDnsServer(it) }
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)

@@ -22,9 +22,10 @@ from app.account import (
     require_device_model,
     unblock_owned_device,
 )
+from app.database import begin_immediate
 from app.deps import current_user, get_session, guest_days, guest_enabled, guest_quota_gb
 from app.models import Announcement, Device, Faq, GuestDeviceGrant, Server, User, UserReport, utcnow
-from app.ratelimit import enforce_rate_limit
+from app.ratelimit import enforce_rate_limit, enforce_rate_limit_key
 from app.sanitize import sanitize_report_text
 from app.schemas import GuestIn, HeartbeatIn, LoginIn, ReportIn
 from app.security import create_token, hash_password, verify_password
@@ -77,6 +78,8 @@ async def submit_report(body: ReportIn, request: Request, session: AsyncSession 
 @router.post("/auth/login")
 async def login(body: LoginIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     username = body.username.strip()
+    enforce_rate_limit(request, "mobile-login", 10)
+    enforce_rate_limit_key(request, f"mobile-login-user:{username.lower()}", 10)
     user = await session.scalar(select(User).where(User.username == username))
     if user is None or user.is_guest or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="نام کاربری یا رمز عبور نادرست است")
@@ -99,6 +102,7 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
 
 @router.post("/auth/guest")
 async def guest(body: GuestIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    enforce_rate_limit(request, "mobile-guest", 10)
     if not await guest_enabled(session):
         raise HTTPException(status_code=403, detail="ورود مهمان غیرفعال است")
     fingerprint = binding_id(body.device_fingerprint, body.device_id)
@@ -144,7 +148,15 @@ async def account(user: User = Depends(current_user)) -> dict:
 
 
 @router.get("/servers")
-async def servers(session: AsyncSession = Depends(get_session), _: User = Depends(current_user)) -> dict:
+async def servers(session: AsyncSession = Depends(get_session), user: User = Depends(current_user)) -> dict:
+    status = account_status(user)
+    if status != "active":
+        detail = {
+            "limited": "حجم اشتراک تمام شده است",
+            "expired": "اشتراک منقضی شده است",
+            "disabled": "حساب غیرفعال شده است",
+        }.get(status, "این حساب اجازه دریافت سرور ندارد")
+        raise HTTPException(status_code=403, detail=detail)
     rows = (
         await session.scalars(select(Server).where(Server.is_active.is_(True)).order_by(Server.sort_order, Server.id))
     ).all()
@@ -224,16 +236,24 @@ async def heartbeat(
     device_id = (request.state.device_id or body.device_id).strip()
     if body.device_id.strip() != device_id:
         raise HTTPException(status_code=403, detail="دستگاه با نشست هم‌خوان نیست")
+    await begin_immediate(session)
     device = await session.scalar(select(Device).where(Device.user_id == user.id, Device.device_id == device_id))
     if device is None or device.is_revoked:
         raise HTTPException(status_code=401, detail="این دستگاه مسدود شده است")
+    user = await session.get(User, user.id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="کاربر پیدا نشد")
     if body.device_model:
         device.device_model = body.device_model[:128]
     if body.os_version:
         device.os_version = body.os_version[:32]
     if body.app_version:
         device.app_version = body.app_version[:32]
-    added = apply_traffic_delta(device, user, body.upload_bytes, body.download_bytes)
+    server_epoch = int(user.traffic_reset_epoch or 0)
+    stale_epoch = body.traffic_reset_epoch is not None and int(body.traffic_reset_epoch) < server_epoch
+    # A report minted before the latest traffic reset must not recharge old lifetime bytes,
+    # even if it arrives after the client has already restarted its counters.
+    added = 0 if stale_epoch else apply_traffic_delta(device, user, body.upload_bytes, body.download_bytes)
     if added:
         await session.execute(
             update(User)
@@ -251,6 +271,7 @@ async def heartbeat(
         "account": payload,
         "quota_exhausted": exhausted,
         "disconnect": blocked,
+        "traffic_reset_epoch": payload["traffic_reset_epoch"],
     }
 
 
