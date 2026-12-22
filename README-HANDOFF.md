@@ -1,10 +1,12 @@
-# SolanVPN handoff — v2.0.2
+# SolanVPN handoff — v2.0.5
 
 This bundle is the ready-to-build SolanVPN project. It contains source only. It does **not** contain passwords, `.env`, databases, the release keystore, or `keystore.properties`.
 
 Package: `com.solanvpn.app`  
-Version: `2.0.2` (`versionCode` 4)  
-Default API: `http://185.252.151.77`
+Version: `2.0.5` (`versionCode` 7)  
+Default API: `https://solan.mehransrv.ir`
+
+The release app uses HTTPS only. Cleartext HTTP is disabled, including the old address `http://185.252.151.77`.
 
 ## Layout
 
@@ -51,13 +53,13 @@ apksigner verify --verbose android/app/build/outputs/apk/arm64/release/app-arm64
 aapt2 dump badging android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
 ```
 
-Expect `com.solanvpn.app`, `versionName='2.0.2'`, `versionCode='4'`, no `debuggable`, and native lib `arm64-v8a`.
+Expect `com.solanvpn.app`, `versionName='2.0.5'`, `versionCode='7'`, no `debuggable`, and native lib `arm64-v8a`.
 
 Unit tests:
 
 ```bash
 cd android
-./gradlew testDebugUnitTest testArm64DebugUnitTest compileArm64DebugKotlin
+./gradlew testDebugUnitTest testReleaseUnitTest testArm64DebugUnitTest compileArm64DebugKotlin
 cd ../backend
 .venv/bin/pytest -q
 ```
@@ -87,15 +89,15 @@ Production layout used by this project:
 | systemd service | `solanvpn` |
 | Reverse proxy | `nginx` |
 | Published APK | `/var/www/solanvpn-dl/SolanVPN-arm64.apk` |
-| API base used by the app | `http://185.252.151.77` |
+| API base used by the app | `https://solan.mehransrv.ir` |
 
 Fresh Ubuntu install from the backend tree:
 
 ```bash
-sudo bash backend/deploy/install.sh
+sudo bash install.sh
 ```
 
-That copies the backend to `/opt/solanvpn/backend`, installs the `solanvpn` unit, and enables nginx. After copying a new backend, restart with `sudo systemctl restart solanvpn`.
+That copies the backend to `/opt/solanvpn/backend`, installs the `solanvpn` unit, and enables nginx. Terminate TLS for `solan.mehransrv.ir` in front of that nginx site so the app can reach `https://solan.mehransrv.ir`. After copying a new backend, restart with `sudo systemctl restart solanvpn`.
 
 Publish a verified APK:
 
@@ -104,9 +106,9 @@ sudo mkdir -p /var/www/solanvpn-dl
 sudo cp SolanVPN-arm64.apk /var/www/solanvpn-dl/SolanVPN-arm64.apk
 ```
 
-Point the app at the server with API base `http://185.252.151.77`. The URL is also editable in the app under Settings → عمومی.
+Point the app at the server with API base `https://solan.mehransrv.ir`. The URL is also editable in the app under Settings → عمومی.
 
-Admin panel: `http://185.252.151.77/admin`
+Admin panel: `https://solan.mehransrv.ir/admin`
 
 Change the admin password and secret on the server after install. Those values are not included here.
 

@@ -19,7 +19,15 @@ import java.io.File
 
 val Context.solanStore by preferencesDataStore(name = "solan")
 
-const val DEFAULT_API_BASE_URL = "http://185.252.151.77"
+const val DEFAULT_API_BASE_URL = "https://solan.mehransrv.ir"
+
+fun canonicalApiBase(raw: String?): String {
+    val clean = raw.orEmpty().trim().trimEnd('/')
+    if (clean.isBlank() || clean == "http://185.252.151.77" || clean == "https://185.252.151.77") {
+        return DEFAULT_API_BASE_URL
+    }
+    return clean
+}
 
 data class Prefs(
     val apiBase: String = DEFAULT_API_BASE_URL,
@@ -88,7 +96,7 @@ class PrefsStore(private val context: Context) {
     private fun Preferences.toPrefs(): Prefs {
         val overlay = overlaySaved()
         return Prefs(
-        apiBase = this[Keys.apiBase].orEmpty().ifBlank { DEFAULT_API_BASE_URL },
+        apiBase = canonicalApiBase(this[Keys.apiBase]),
         token = this[Keys.token].orEmpty(),
         deviceId = this[Keys.deviceId].orEmpty(),
         favorites = this[Keys.favorites].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
@@ -251,7 +259,7 @@ class CacheStore(context: Context) {
             val servers = json.optJSONArray("servers") ?: JSONArray()
             CachedSession(
                 token = json.optString("token"),
-                apiBase = json.optString("api_base"),
+                apiBase = canonicalApiBase(json.optString("api_base")),
                 account = Account(
                     username = account.optString("username"),
                     status = account.optString("status"),

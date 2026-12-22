@@ -276,6 +276,25 @@ def test_mobile_auth_rate_limits_and_real_ip(client):
     assert blocked_link.status_code == 429
 
 
+def test_concurrent_failed_logins_cannot_bypass_rate_limit(client):
+    _create_user(client, "burst-user")
+
+    def fail(_index: int):
+        return client.post(
+            "/api/v1/auth/login",
+            headers={"X-Real-IP": "203.0.113.88", "X-Forwarded-For": "198.51.100.8"},
+            json={"username": "burst-user", "password": "wrong", "device_id": "burst-phone", "device_model": "Pixel"},
+        )
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        responses = list(pool.map(fail, range(16)))
+    statuses = [item.status_code for item in responses]
+    assert statuses.count(401) == 10, statuses
+    assert statuses.count(429) == 6, statuses
+    blocked = fail(99)
+    assert blocked.status_code == 429
+
+
 def test_link_code_cannot_be_used_twice(client):
     _create_user(client, "link-owner", max_devices=3)
     owner = _login(client, "link-owner", "owner-phone")

@@ -24,7 +24,7 @@ data class UiState(
     val busy: Boolean = false,
     val error: String? = null,
     val info: String? = null,
-    val apiBase: String = "http://185.252.151.77",
+    val apiBase: String = "https://solan.mehransrv.ir",
     val deviceId: String = "",
     val apiOpen: Boolean = false,
     val loginTab: Int = 0,

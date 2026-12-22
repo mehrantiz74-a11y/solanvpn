@@ -87,6 +87,24 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun releaseBuildUsesHttpsDomainAndRejectsCleartext() {
+        assertEquals("https://solan.mehransrv.ir", com.solanvpn.app.data.DEFAULT_API_BASE_URL)
+        assertEquals("https://solan.mehransrv.ir", com.solanvpn.app.data.canonicalApiBase("http://185.252.151.77"))
+        assertEquals("https://solan.mehransrv.ir", com.solanvpn.app.data.canonicalApiBase(""))
+        val roots = listOf(File("src/main"), File("app/src/main"), File("../app/src/main"))
+        val root = roots.firstOrNull { it.isDirectory } ?: error("android sources not found")
+        val manifest = root.walkTopDown().first { it.name == "AndroidManifest.xml" }.readText()
+        assertTrue(manifest.contains("android:usesCleartextTraffic=\"false\""))
+        assertFalse(manifest.contains("android:usesCleartextTraffic=\"true\""))
+        val network = root.walkTopDown().first { it.name == "network_security_config.xml" }.readText()
+        assertTrue(network.contains("cleartextTrafficPermitted=\"false\""))
+        assertFalse(network.contains("185.252.151.77"))
+        val releaseManifest = listOf(File("src/release/AndroidManifest.xml"), File("app/src/release/AndroidManifest.xml"), File("../app/src/release/AndroidManifest.xml"))
+            .firstOrNull { it.isFile } ?: error("release manifest not found")
+        assertTrue(releaseManifest.readText().contains("android:usesCleartextTraffic=\"false\""))
+    }
+
+    @Test
     fun crashLogsHideSubscriptionKeysAndSessionTokens() {
         val cleaned = LogSanitizer.sanitize(
             "subscription SLN-ABCD-1234-EFGH token=live-secret Bearer abc.def.ghi eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature",

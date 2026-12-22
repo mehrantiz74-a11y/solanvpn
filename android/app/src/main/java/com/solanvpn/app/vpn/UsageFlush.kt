@@ -44,7 +44,7 @@ object UsageAuth {
                 KeyVault.cipher(context).decrypt(raw)
             }
             val json = JSONObject(String(plain))
-            val api = json.optString("api")
+            val api = com.solanvpn.app.data.canonicalApiBase(json.optString("api"))
             val token = json.optString("token")
             val device = json.optString("device")
             if (api.isBlank() || token.isBlank() || device.isBlank()) {

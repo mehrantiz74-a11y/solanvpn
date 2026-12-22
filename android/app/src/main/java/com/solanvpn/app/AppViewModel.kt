@@ -344,7 +344,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveApi(base: String) {
         viewModelScope.launch(handler) {
-            val clean = base.trim().trimEnd('/').ifBlank { com.solanvpn.app.data.DEFAULT_API_BASE_URL }
+            val clean = com.solanvpn.app.data.canonicalApiBase(base)
             prefs.update { it[PrefsStore.Keys.apiBase] = clean }
             _state.update { it.copy(apiBase = clean, apiOpen = false) }
             val boot = withContext(Dispatchers.IO) { api.bootstrap(clean) }
@@ -1637,7 +1637,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun appVersion(): String = runCatching {
         getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "2.0.4" }
+    }.getOrNull().orEmpty().ifBlank { "2.0.5" }
 
     override fun onCleared() {
         announcements?.cancel()

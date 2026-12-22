@@ -23,7 +23,7 @@ object AnnounceSession {
         if (!file.exists()) return null
         return try {
             val json = JSONObject(String(KeyVault.cipher(context).decrypt(file.readBytes())))
-            val base = json.optString("api_base")
+            val base = com.solanvpn.app.data.canonicalApiBase(json.optString("api_base"))
             val token = json.optString("token")
             if (base.isBlank() || token.isBlank()) null else base to token
         } catch (_: Throwable) {

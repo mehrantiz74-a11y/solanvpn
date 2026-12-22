@@ -1001,7 +1001,7 @@ private fun deviceSeenLabel(raw: String): String {
 private fun SettingsTab(state: UiState, actions: ShellActions) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.4" }
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.5" }
     }
     val hotspotOn = state.lanShareOn() || state.localHotspotOn
     Column(
@@ -1678,7 +1678,7 @@ private fun AboutPage(actions: ShellActions) {
         Back(actions)
         Text(L10n.tr("درباره"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 22.sp)
         Spacer(Modifier.height(8.dp))
-        Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۲"), color = Solan.text, fontFamily = Vazir)
+        Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۵"), color = Solan.text, fontFamily = Vazir)
         Text(L10n.tr("سازنده این اپ مهران محسنی از صولان (قلعه گنج)"), color = Solan.muted, fontFamily = Vazir)
     }
 }
@@ -2095,7 +2095,7 @@ private fun ReportsPage(state: UiState, actions: ShellActions) {
         Column(Modifier.fillMaxWidth().glass().padding(16.dp).clickable { actions.onPage("about") }) {
             Text(L10n.tr("درباره"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Spacer(Modifier.height(6.dp))
-            Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۲"), color = Solan.text, fontFamily = Vazir)
+            Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۵"), color = Solan.text, fontFamily = Vazir)
             Text(L10n.tr("سازنده این اپ مهران محسنی از صولان (قلعه گنج)"), color = Solan.muted, fontFamily = Vazir, fontSize = 13.sp)
         }
         Spacer(Modifier.height(16.dp))

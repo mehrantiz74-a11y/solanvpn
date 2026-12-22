@@ -25,7 +25,7 @@ from app.account import (
 from app.database import begin_immediate
 from app.deps import current_user, get_session, guest_days, guest_enabled, guest_quota_gb
 from app.models import Announcement, Device, Faq, GuestDeviceGrant, Server, User, UserReport, utcnow
-from app.ratelimit import client_ip, enforce_rate_limit, record_rate_limit_hit, reject_if_limited
+from app.ratelimit import client_ip, enforce_rate_limit, release_login_attempt, reserve_login_attempt
 from app.sanitize import sanitize_report_text
 from app.schemas import GuestIn, HeartbeatIn, LoginIn, ReportIn
 from app.security import create_token, hash_password, verify_password
@@ -81,13 +81,11 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
     ip = client_ip(request)
     pair_key = f"mobile-login:{ip}:{username.lower()}"
     ip_key = f"mobile-login-ip:{ip}"
-    reject_if_limited(request, pair_key, 10)
-    reject_if_limited(request, ip_key, 30)
+    reserve_login_attempt(request, [(pair_key, 10), (ip_key, 30)])
     user = await session.scalar(select(User).where(User.username == username))
     if user is None or user.is_guest or not verify_password(body.password, user.password_hash):
-        record_rate_limit_hit(request, pair_key)
-        record_rate_limit_hit(request, ip_key)
         raise HTTPException(status_code=401, detail="نام کاربری یا رمز عبور نادرست است")
+    release_login_attempt(request, [pair_key, ip_key])
     await ensure_identity(session, user)
     await apply_referral(session, user, body.referral_code)
     device = await register_device(

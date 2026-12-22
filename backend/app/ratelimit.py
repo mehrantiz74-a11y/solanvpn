@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import defaultdict, deque
 
@@ -11,6 +12,7 @@ from fastapi import HTTPException, Request
 class RateLimiter:
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
 
     def _bucket(self, key: str, window_seconds: float) -> deque[float]:
         now = time.monotonic()
@@ -21,16 +23,38 @@ class RateLimiter:
         return bucket
 
     def blocked(self, key: str, limit: int, window_seconds: float) -> bool:
-        return len(self._bucket(key, window_seconds)) >= limit
+        with self._lock:
+            return len(self._bucket(key, window_seconds)) >= limit
 
     def record(self, key: str, window_seconds: float) -> None:
-        self._bucket(key, window_seconds).append(time.monotonic())
+        with self._lock:
+            self._bucket(key, window_seconds).append(time.monotonic())
 
     def allow(self, key: str, limit: int, window_seconds: float) -> bool:
-        if self.blocked(key, limit, window_seconds):
-            return False
-        self.record(key, window_seconds)
-        return True
+        with self._lock:
+            if len(self._bucket(key, window_seconds)) >= limit:
+                return False
+            self._bucket(key, window_seconds).append(time.monotonic())
+            return True
+
+    def reserve(self, limits: list[tuple[str, int]], window_seconds: float) -> bool:
+        """Atomically check every key and record one hit on each, or record nothing."""
+        with self._lock:
+            for key, limit in limits:
+                if len(self._bucket(key, window_seconds)) >= limit:
+                    return False
+            now = time.monotonic()
+            for key, _limit in limits:
+                self._bucket(key, window_seconds).append(now)
+            return True
+
+    def release(self, keys: list[str], window_seconds: float) -> None:
+        """Drop one reserved hit from each key after a successful login."""
+        with self._lock:
+            for key in keys:
+                bucket = self._bucket(key, window_seconds)
+                if bucket:
+                    bucket.pop()
 
 
 def client_ip(request: Request) -> str:
@@ -66,3 +90,14 @@ def reject_if_limited(request: Request, key: str, limit: int, window_seconds: fl
 def record_rate_limit_hit(request: Request, key: str, window_seconds: float = 600.0) -> None:
     limiter: RateLimiter = request.app.state.limiter
     limiter.record(key, window_seconds)
+
+
+def reserve_login_attempt(request: Request, keys: list[tuple[str, int]], window_seconds: float = 600.0) -> None:
+    limiter: RateLimiter = request.app.state.limiter
+    if not limiter.reserve(keys, window_seconds):
+        raise HTTPException(status_code=429, detail="تعداد درخواست‌ها زیاد است؛ کمی بعد دوباره تلاش کنید")
+
+
+def release_login_attempt(request: Request, keys: list[str], window_seconds: float = 600.0) -> None:
+    limiter: RateLimiter = request.app.state.limiter
+    limiter.release(keys, window_seconds)
