@@ -189,7 +189,10 @@ class ReviewFixesTest {
         assertTrue(manifest.contains("<queries>"))
 
         val strings = java.io.File("src/main/res/values/strings.xml").readText()
-        assertTrue(strings.contains(">صولان وی‌پی‌ان</string>"))
+        assertTrue(strings.contains("<string name=\"app_name\">صولان وی‌پی‌ان</string>"))
+        assertTrue(strings.contains("<string name=\"launcher_label\" translatable=\"false\">SolanVPN</string>"))
+        assertTrue(manifest.contains("android:label=\"@string/launcher_label\""))
+        assertFalse(manifest.contains("android:label=\"@string/app_name\""))
     }
 
     @Test
