@@ -1,0 +1,49 @@
+"""Public app update metadata endpoint."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from fastapi import APIRouter
+
+from app.schemas import AppUpdateOut
+
+router = APIRouter()
+
+DEFAULT_RELEASE_FILE = "/opt/solanvpn/backend/data/app_release.json"
+DEFAULT_APP_RELEASE = {
+    "version_code": 12,
+    "version_name": "2.0.10",
+    "download_url": "https://solan.mehransrv.ir/download/SolanVPN-universal.apk",
+    "changelog_fa": "اصلاح کامل Shadowsocks، بهبود اتصال در گوشی‌های شیائومی، رفع گزارش‌های تکراری و افزودن به‌روزرسانی از داخل برنامه",
+    "force": False,
+}
+
+
+def _load_release() -> AppUpdateOut:
+    path = Path(os.environ.get("SOLAN_APP_RELEASE_FILE", DEFAULT_RELEASE_FILE))
+    data = dict(DEFAULT_APP_RELEASE)
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                if isinstance(loaded.get("version_code"), int) and loaded["version_code"] > 0:
+                    data["version_code"] = loaded["version_code"]
+                if isinstance(loaded.get("version_name"), str) and loaded["version_name"].strip():
+                    data["version_name"] = loaded["version_name"].strip()
+                if isinstance(loaded.get("download_url"), str) and loaded["download_url"].strip().startswith("https://"):
+                    data["download_url"] = loaded["download_url"].strip()
+                if isinstance(loaded.get("changelog_fa"), str):
+                    data["changelog_fa"] = loaded["changelog_fa"].strip()
+                if isinstance(loaded.get("force"), bool):
+                    data["force"] = loaded["force"]
+        except (OSError, ValueError, TypeError):
+            pass
+    return AppUpdateOut(**data)
+
+
+@router.get("/api/app-update", response_model=AppUpdateOut)
+async def app_update() -> AppUpdateOut:
+    return _load_release()

@@ -1,6 +1,6 @@
 # صولان وی‌پی‌ان
 
-سولان وی‌پی‌ان دو بخش دارد:
+صولان وی‌پی‌ان دو بخش دارد:
 
 - برنامه اندروید برای وصل شدن به سرور
 - پنل مدیریت فارسی روی سرور، ساخته‌شده با FastAPI
@@ -12,14 +12,14 @@
 روی اوبونتو ۲۲.۰۴، ۲۴.۰۴ یا ۲۶.۰۴ این دستورها را اجرا کنید:
 
 ```bash
-git clone https://origin.cursor.com/mehran-tizhoosh/tmp-78be9ab90d0b144c.git solanvpn
+git clone https://github.com/mehrantiz74-a11y/solanvpn.git solanvpn
 cd solanvpn
 sudo bash install.sh
 ```
 
 نصب‌کننده نام کاربری مدیر را می‌پرسد. پیش‌فرض `Mehran` است. اگر رمز را خالی بگذارید، یک رمز قوی ساخته می‌شود و فقط یک بار در پایان نشان داده می‌شود.
 
-نسخهٔ فعلی برنامه اندروید `2.0.5` با `versionCode` برابر `7` است. برنامه به `https://solan.mehransrv.ir` وصل می‌شود و ترافیک HTTP ساده را قبول نمی‌کند.
+نسخهٔ فعلی برنامه اندروید `2.0.10` با `versionCode` برابر `12` است. برنامه به `https://solan.mehransrv.ir` وصل می‌شود و ترافیک HTTP ساده را قبول نمی‌کند.
 
 بعد از نصب، پنل اینجاست:
 
@@ -62,6 +62,14 @@ cd android
 
 برای آپدیت روی گوشی، همیشه همان کلید امضای قبلی را نگه دارید. اگر کلید عوض شود، اندروید آپدیت را نصب نمی‌کند.
 
+## فایربیس و کلید امضا — Firebase and signing
+
+- برای فعال شدن اعلان‌های فایربیس، فایل `google-services.json` را قبل از ساخت برنامه در `android/app/google-services.json` قرار دهید. Place `google-services.json` in `android/app/` before building the Android app.
+- روی سرور، متغیر `FCM_SERVICE_ACCOUNT_FILE` را در `/opt/solanvpn/backend/.env` روی مسیر فایل حساب سرویس Firebase Admin SDK قرار دهید و سرویس `solanvpn` را دوباره راه‌اندازی کنید. فایل را خارج از پوشهٔ کد و در مسیری قابل خواندن برای سرویس نگه دارید. On the server, set `FCM_SERVICE_ACCOUNT_FILE` to the path of the Firebase Admin SDK service-account JSON file.
+- کلید امضای برنامه در این صفحهٔ گیت‌هاب قرار ندارد. فایل `.jks` و `android/keystore.properties` باید جداگانه و امن نگهداری شوند و قبل از ساخت نسخهٔ منتشرشده از محل امن برگردانده شوند. The signing key is not stored in this repository.
+- هیچ‌کدام از فایل‌های تنظیمات فایربیس یا کلید امضا را منتشر نکنید؛ این فایل‌ها در `.gitignore` قرار دارند.
+- کاربران نسخهٔ ۲.۰.۹ به دلیل تغییر کلید امضا باید یک بار برنامهٔ قبلی را پاک کنند و نسخهٔ ۲.۰.۱۰ را نصب کنند. نسخه‌های بعدی با همین کلید جدید آپدیت می‌شوند.
+
 ## دستورات مفید سرور
 
 ```bash
@@ -81,11 +89,13 @@ sudo cp /opt/solanvpn/backend/.env ~/solanvpn-backup.env
 
 ## امنیت
 
-این فایل‌ها را هرگز داخل گیت یا مخزن عمومی نگذارید:
+این فایل‌ها را هرگز در گیت‌هاب یا جای عمومی نگذارید:
 
 - `/opt/solanvpn/backend/.env`
 - `solanvpn.db`
 - فایل کلید امضا با پسوند `.jks`
 - `android/keystore.properties`
+- `android/app/google-services.json`
+- فایل Firebase Admin SDK
 
 رمز مدیر و کلید نشست فقط روی خود سرور ساخته می‌شوند.

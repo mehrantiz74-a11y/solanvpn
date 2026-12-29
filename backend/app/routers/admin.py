@@ -64,7 +64,7 @@ from app.schemas import (
     UserCreate,
     UserUpdate,
 )
-from app.security import create_token, hash_password, verify_password
+from app.security import create_token, hash_password, password_session_key, verify_password
 from app.ssrf import assert_public_http_url
 from app.subscriptions import apply_text, fetch_text, touch_source
 
@@ -196,6 +196,25 @@ async def update_user(
         raise HTTPException(status_code=404, detail="کاربر پیدا نشد")
     if body.password:
         user.password_hash = hash_password(body.password, request.app.state.settings.bcrypt_rounds)
+        # Revoke every existing session, as reset-devices does. The marker also prevents
+        # an old token from working again if the same device later signs in.
+        await session.execute(delete(Device).where(Device.user_id == user.id))
+        await session.execute(
+            delete(DeviceLinkCode).where(DeviceLinkCode.user_id == user.id, DeviceLinkCode.used_at.is_(None))
+        )
+        # Prevent a stale lifetime counter from being charged again after the next login.
+        await session.execute(
+            update(User)
+            .where(User.id == user.id)
+            .values(traffic_reset_epoch=func.coalesce(User.traffic_reset_epoch, 0) + 1)
+        )
+        await session.refresh(user, attribute_names=["traffic_reset_epoch"])
+        key = password_session_key(user.id)
+        marker = await session.get(Setting, key)
+        if marker is None:
+            session.add(Setting(key=key, value="1"))
+        else:
+            marker.value = "1"
     if body.expires_at is not None or body.expiry_days is not None:
         user.expires_at = expiry_from(body.expiry_days, body.expires_at)
     if body.unlimited is True:
@@ -226,6 +245,10 @@ async def reset_devices(
     devices = (await session.scalars(select(Device).where(Device.user_id == user.id))).all()
     for device in devices:
         await session.delete(device)
+    # The phone keeps its lifetime counters. Bumping the epoch makes the client
+    # restart them (and makes the server ignore reports minted before the reset),
+    # so logging in again without "logout" cannot recharge the old traffic.
+    user.traffic_reset_epoch = int(user.traffic_reset_epoch or 0) + 1
     payload = admin_user_payload(user)
     payload["bound_devices"] = 0
     payload["unbound"] = len(devices)
@@ -269,6 +292,7 @@ async def delete_user(
     await session.execute(delete(Device).where(Device.user_id == user.id))
     await session.execute(delete(GuestDeviceGrant).where(GuestDeviceGrant.user_id == user.id))
     await session.execute(delete(ResellerRequest).where(ResellerRequest.user_id == user.id))
+    await session.execute(delete(Setting).where(Setting.key == password_session_key(user.id)))
     await session.delete(user)
     return {"ok": True}
 
@@ -629,7 +653,11 @@ async def _push_announcement(session: AsyncSession, payload: dict) -> None:
             select(Device.push_token).where(Device.is_revoked.is_(False), Device.push_token != "")
         )
     ).all()
-    await dispatch_announcement([token for token in tokens if token], payload)
+    invalid: list[str] = []
+    await dispatch_announcement([token for token in tokens if token], payload, invalid)
+    if invalid:
+        # Forget tokens FCM says are gone (uninstalled app or rotated token).
+        await session.execute(update(Device).where(Device.push_token.in_(invalid)).values(push_token=""))
 
 
 @router.delete("/announcements/{item_id}")

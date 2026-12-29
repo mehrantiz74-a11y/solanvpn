@@ -43,6 +43,7 @@
 -keep class com.solanvpn.app.vpn.BootReconnectReceiver { *; }
 -keep class com.solanvpn.app.vpn.AnnouncementWorker { *; }
 -keep class com.solanvpn.app.widget.SolanVpnWidgetProvider { *; }
+-keep class com.solanvpn.app.widget.SolanVpnWidgetActionReceiver { *; }
 -keep class com.solanvpn.app.widget.SolanVpnTileService { *; }
 -keep class * extends android.app.Application { <init>(); }
 -keep class * extends android.app.Activity { <init>(); }

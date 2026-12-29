@@ -17,9 +17,11 @@ from app.config import Settings
 from app.database import init_models, make_engine, make_session_factory
 from app.routers.access import router as access_router
 from app.notify import AnnouncementHub
+from app.apk_info import apk_info
 from app.ratelimit import RateLimiter
 from app.routers.admin import router as admin_router
 from app.routers.mobile import router as mobile_router
+from app.routers.update import router as update_router
 from app.seed import seed
 
 log = logging.getLogger("solanvpn")
@@ -55,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
         return response
     app.include_router(mobile_router)
+    app.include_router(update_router)
     app.include_router(access_router)
     app.include_router(admin_router)
     app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
@@ -80,7 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return TEMPLATES.TemplateResponse(
             request=request,
             name="admin.html",
-            context={"brand": settings.brand_name, "version": settings.api_version},
+            context={"brand": settings.brand_name, "version": settings.api_version, "apk": apk_info()},
         )
 
     return app

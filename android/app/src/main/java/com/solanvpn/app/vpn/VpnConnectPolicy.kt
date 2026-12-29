@@ -6,9 +6,9 @@ package com.solanvpn.app.vpn
  * merges the shared status file, the package broadcast, and these rules.
  */
 object VpnConnectPolicy {
-    const val TIMEOUT_MS = 12_000L
-    const val OS_VPN_GRACE_MS = 3_000L
-    const val TIMEOUT_MESSAGE = "اتصال در ۱۲ ثانیه برقرار نشد. دوباره تلاش کن."
+    const val TIMEOUT_MS = 25_000L
+    const val OS_VPN_GRACE_MS = 5_000L
+    const val TIMEOUT_MESSAGE = "اتصال در ۲۵ ثانیه برقرار نشد. دوباره تلاش کن."
 
     fun tapCancels(phase: VpnPhase): Boolean {
         return phase == VpnPhase.Connected || phase == VpnPhase.Connecting || phase == VpnPhase.Disconnecting

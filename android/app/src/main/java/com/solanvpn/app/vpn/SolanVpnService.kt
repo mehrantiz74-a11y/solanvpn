@@ -49,6 +49,9 @@ class SolanVpnService : VpnService() {
     private var mode = "proxy"
     private var message = ""
     private var failures = 0
+    private var failoverHops = 0
+    private val failoverTried = LinkedHashSet<Long>()
+    private var failoverCurrent: Long? = null
     private var failureWindow = 0L
     private var lastDown = 0L
     private var lastUp = 0L
@@ -62,6 +65,9 @@ class SolanVpnService : VpnService() {
     private var connectStartedAt = 0L
     private var lastFlushAt = 0L
     private var statusSeq = 0L
+    /** Delayed reconnect scheduled after the core stopped; cancelled by any manual stop. */
+    private var pendingReconnect: Runnable? = null
+    private var lastNotifText: String? = null
 
     private lateinit var incoming: Messenger
 
@@ -140,10 +146,33 @@ class SolanVpnService : VpnService() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val phase = machine.phase
+        if (phase != VpnPhase.Connected && phase != VpnPhase.Connecting) {
+            super.onTaskRemoved(rootIntent)
+            return
+        }
+        worker.post {
+            val current = machine.phase
+            if (current == VpnPhase.Connected || current == VpnPhase.Connecting) {
+                promote(if (current == VpnPhase.Connected) statusText() else "در حال اتصال")
+            }
+        }
+    }
+
     override fun onDestroy() {
         cancelNow()
         harvestStats()
-        UsageFlush.flush(this)
+        // Never do blocking network I/O on the main thread (NetworkOnMainThreadException).
+        // Final best-effort report runs on its own background thread.
+        val app = applicationContext
+        Thread({
+            try {
+                val result = UsageFlush.flush(app)
+                if (result.disconnect) VpnFiles.clearDesired(app)
+            } catch (_: Throwable) {
+            }
+        }, "solan-usage-final-flush").start()
         worker.post {
             unregisterNet()
         }
@@ -152,6 +181,7 @@ class SolanVpnService : VpnService() {
     }
 
     private fun connect(data: Bundle) {
+        cancelPendingReconnect()
         val replace = data.getBoolean(EXTRA_REPLACE, false)
         if (!replace && (machine.phase == VpnPhase.Connected || (machine.phase == VpnPhase.Connecting && tun != null))) {
             push()
@@ -195,7 +225,16 @@ class SolanVpnService : VpnService() {
             if (cancelConnect.get() || generation.get() != token) return
             connectedAt = SystemClock.elapsedRealtime()
             if (!machine.markConnected()) return
+            failures = 0
+            failoverHops = 0
+            failoverTried.clear()
+            failoverCurrent = null
             registerNet()
+            val account = UsageFlush.flush(this)
+            if (account.disconnect) {
+                stopForAccount(account.message)
+                return
+            }
             com.solanvpn.app.data.VpnRuntime.patch(this) { it.copy(lastConnected = true) }
             promote(statusText())
             push()
@@ -211,14 +250,27 @@ class SolanVpnService : VpnService() {
             machine.fail()
             promote(message)
             push()
-            UsageFlush.flush(this)
+            val account = UsageFlush.flush(this)
+            if (account.disconnect) {
+                stopForAccount(account.message)
+                return
+            }
             val runtime = com.solanvpn.app.data.VpnRuntime.read(this)
-            if (runtime.failover && tryFailover()) return
-            if (failures >= 3) {
+            // Stop before trying another server, otherwise a failover that keeps
+            // "succeeding" (port open, config broken) loops forever.
+            if (failures >= MAX_FAILURES || failoverHops >= MAX_FAILURES) {
                 VpnFiles.clearDesired(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
+                return
             }
+            if (runtime.failover && tryFailover()) return
+            // No failover (disabled, or no other server worked): do not leave the
+            // foreground service and its notification stuck on a failed connect.
+            VpnFiles.clearDesired(this)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            lastNotifText = null
+            stopSelf()
         }
     }
 
@@ -258,6 +310,7 @@ class SolanVpnService : VpnService() {
     }
 
     private fun disconnect(user: Boolean) {
+        cancelPendingReconnect()
         harvestStats()
         if (user) {
             VpnFiles.clearDesired(this)
@@ -270,8 +323,30 @@ class SolanVpnService : VpnService() {
         message = ""
         connectedAt = 0L
         connectStartedAt = 0L
+        failoverHops = 0
+        failoverTried.clear()
+        failoverCurrent = null
         push()
         UsageFlush.flush(this)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        lastNotifText = null
+        stopSelf()
+    }
+
+    /** Account exhausted/expired/disabled or device blocked: tear the tunnel down now. */
+    private fun stopForAccount(reason: String) {
+        cancelPendingReconnect()
+        cancelConnect.set(true)
+        generation.incrementAndGet()
+        harvestStats()
+        stopCore()
+        closeTun()
+        unregisterNet()
+        VpnFiles.clearDesired(this)
+        machine.fail()
+        message = reason.ifBlank { UsageFlush.DEFAULT_REJECTION }
+        connectedAt = 0L
+        push()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -281,7 +356,11 @@ class SolanVpnService : VpnService() {
         harvestStats()
         if (SystemClock.elapsedRealtime() - lastFlushAt >= 30_000L) {
             lastFlushAt = SystemClock.elapsedRealtime()
-            UsageFlush.flush(this)
+            val account = UsageFlush.flush(this)
+            if (account.disconnect) {
+                stopForAccount(account.message)
+                return
+            }
         }
         if (controller?.isRunning == false) {
             message = "هستهٔ اتصال متوقف شد"
@@ -289,16 +368,33 @@ class SolanVpnService : VpnService() {
             harvestStats()
             closeTun()
             push()
-            UsageFlush.flush(this)
+            val account = UsageFlush.flush(this)
+            if (account.disconnect) {
+                stopForAccount(account.message)
+                return
+            }
             val runtime = com.solanvpn.app.data.VpnRuntime.read(this)
-            if (runtime.reconnectDrop) {
-                val saved = VpnFiles.desired(this)
-                if (saved != null) worker.postDelayed({ connect(bundleOf(saved)) }, 1200L)
+            val saved = if (runtime.reconnectDrop) VpnFiles.desired(this) else null
+            if (saved != null) {
+                cancelPendingReconnect()
+                val reconnect = Runnable {
+                    pendingReconnect = null
+                    // The user may have pressed disconnect during the 1.2 s delay.
+                    if (!cancelConnect.get()) connect(bundleOf(saved))
+                }
+                pendingReconnect = reconnect
+                worker.postDelayed(reconnect, 1200L)
+            } else {
+                // Not recoverable: do not leave the foreground notification stuck.
+                VpnFiles.clearDesired(this)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
             return
         }
         maybePingAlert()
-        promote(statusText())
+        // Refresh the notification text only; do not call startForeground every second.
+        updateNotification(statusText())
         push()
         worker.postDelayed({ poll(token) }, 1000L)
     }
@@ -361,6 +457,15 @@ class SolanVpnService : VpnService() {
                     }
                 }
             }
+
+            override fun onAvailable(network: Network) {
+                worker.post {
+                    if (machine.phase == VpnPhase.Connected && message == "شبکه قطع شد") {
+                        message = ""
+                        push()
+                    }
+                }
+            }
         }
         try {
             manager.registerNetworkCallback(request, created)
@@ -397,6 +502,11 @@ class SolanVpnService : VpnService() {
         }
     }
 
+    private fun cancelPendingReconnect() {
+        pendingReconnect?.let { worker.removeCallbacks(it) }
+        pendingReconnect = null
+    }
+
     private fun harvestStats() {
         try {
             val raw = synchronized(gate) { controller?.queryAllOutboundTrafficStats().orEmpty() }
@@ -413,6 +523,7 @@ class SolanVpnService : VpnService() {
     }
 
     private fun cancelNow() {
+        cancelPendingReconnect()
         cancelConnect.set(true)
         generation.incrementAndGet()
         harvestStats()
@@ -422,7 +533,9 @@ class SolanVpnService : VpnService() {
 
     private fun noteFailure() {
         val now = SystemClock.elapsedRealtime()
-        if (now - failureWindow > 60_000L) {
+        // Failover hops are never reset by this window, so the chain stays bounded
+        // even when each attempt takes longer than the window (25 s timeout).
+        if (now - failureWindow > 60_000L && failoverHops == 0) {
             failureWindow = now
             failures = 0
         }
@@ -484,7 +597,7 @@ class SolanVpnService : VpnService() {
         return when {
             raw.contains("کانفیگ") -> raw
             raw.contains("اجازه") -> raw
-            raw.contains("۱۲ ثانیه") -> raw
+            raw.contains("۲۵ ثانیه") || raw.contains("۱۲ ثانیه") -> raw
             raw.isBlank() -> "اتصال برقرار نشد"
             else -> "اتصال برقرار نشد: $raw"
         }
@@ -539,6 +652,8 @@ class SolanVpnService : VpnService() {
         val started = SystemClock.elapsedRealtime()
         return try {
             java.net.Socket().use { socket ->
+                // Keep the probe outside the tunnel even if per-app rules change.
+                runCatching { protect(socket) }
                 socket.connect(java.net.InetSocketAddress(host, port), 1500)
             }
             (SystemClock.elapsedRealtime() - started).toInt()
@@ -551,8 +666,12 @@ class SolanVpnService : VpnService() {
         return try {
             val session = com.solanvpn.app.data.CacheStore(this).load() ?: return false
             val prefs = kotlinx.coroutines.runBlocking { com.solanvpn.app.data.PrefsStore(this@SolanVpnService).flow.first() }
-            val current = prefs.selectedServer
-            val candidates = session.servers.filter { it.id != current }
+            // Current server: the one this failover chain last switched to (kept in memory,
+            // because the :vpn process must not write the single-process DataStore),
+            // otherwise the server the UI selected.
+            val current = failoverCurrent ?: prefs.selectedServer
+            failoverTried.add(current)
+            val candidates = session.servers.filter { it.id != current && it.id !in failoverTried }
             if (candidates.isEmpty()) return false
             val ranked = candidates.map { node ->
                 node to tcpPing(node.host, if (node.port > 0) node.port else 443)
@@ -561,18 +680,41 @@ class SolanVpnService : VpnService() {
             val dns = prefs.dnsServers
             val domains = if (prefs.sanctionedOnly) prefs.routeDomains else emptyList()
             val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, prefs.allowLan(LanAddress.hotspotUp()), prefs.hotspotPort)
-            VpnFiles.writeDesired(this, config, "proxy", ranked.name, prefs.excluded.toList(), emptyList(), dns)
-            kotlinx.coroutines.runBlocking {
-                com.solanvpn.app.data.PrefsStore(this@SolanVpnService).update {
-                    it[com.solanvpn.app.data.PrefsStore.Keys.selectedServer] = ranked.id
-                }
-            }
+            // Keep the user's "only these apps" list across a server switch.
+            val allowed = savedAllowedApps(VpnFiles.desired(this))
+            VpnFiles.writeDesired(this, config, "proxy", ranked.name, prefs.excluded.toList(), allowed, dns)
+            failoverCurrent = ranked.id
+            failoverTried.add(ranked.id)
+            failoverHops += 1
             title = ranked.name
             message = "سرور جایگزین: ${ranked.name}"
             worker.post { connect(bundleOf(VpnFiles.desired(this) ?: return@post)) }
             true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    private fun savedAllowedApps(saved: JSONObject?): List<String> {
+        val array = saved?.optJSONArray("allowed") ?: return emptyList()
+        val result = ArrayList<String>()
+        for (i in 0 until array.length()) {
+            val pkg = array.optString(i)
+            if (pkg.isNotBlank()) result.add(pkg)
+        }
+        return result
+    }
+
+    /**
+     * Updates the already-promoted foreground notification without calling
+     * startForeground again, and only when the text actually changed.
+     */
+    private fun updateNotification(text: String) {
+        if (text == lastNotifText) return
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notification(text))
+            lastNotifText = text
+        } catch (_: Throwable) {
         }
     }
 
@@ -584,6 +726,7 @@ class SolanVpnService : VpnService() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
+            lastNotifText = text
         } catch (_: Throwable) {
             message = "اتصال برقرار نشد: سرویس اتصال شروع نشد"
             machine.fail()
@@ -675,5 +818,6 @@ class SolanVpnService : VpnService() {
         const val EXTRA_REPLACE = "replace"
         private const val CHANNEL = "solan_vpn"
         private const val NOTIF_ID = 41
+        private const val MAX_FAILURES = 3
     }
 }

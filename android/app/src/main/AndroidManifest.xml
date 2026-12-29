@@ -18,7 +18,12 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:name=".SolanApp"
@@ -178,7 +183,8 @@
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE"
-            android:process=":vpn">
+            android:process=":vpn"
+            android:stopWithTask="false">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
@@ -204,11 +210,15 @@
             </intent-filter>
         </service>
 
+        <!-- Not direct-boot aware: BOOT_COMPLETED arrives after the first unlock,
+             when WorkManager and the saved session can access credential storage. -->
         <receiver
             android:name=".vpn.BootReconnectReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
@@ -218,14 +228,18 @@
             android:label="@string/tile_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.solanvpn.app.WIDGET_TOGGLE" />
-                <action android:name="com.solanvpn.app.WIDGET_PREV" />
-                <action android:name="com.solanvpn.app.WIDGET_NEXT" />
-                <action android:name="com.solanvpn.app.WIDGET_AUTO" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_solan_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SolanVpnWidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
         </receiver>
 
         <service

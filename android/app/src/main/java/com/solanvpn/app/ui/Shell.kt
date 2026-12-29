@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WorkspacePremium
@@ -67,6 +68,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -199,6 +202,9 @@ data class ShellActions(
     val onHotspotAuto: (Boolean) -> Unit,
     val onHotspotAlwaysOn: (Boolean) -> Unit,
     val onHotspotPort: (String) -> Unit,
+    val onCheckUpdate: () -> Unit = {},
+    val onDownloadUpdate: () -> Unit = {},
+    val onDismissBanner: () -> Unit = {},
 )
 
 @Composable
@@ -232,8 +238,22 @@ fun Shell(state: UiState, actions: ShellActions) {
                 }
             }
             if (state.page == "tabs") BottomBar(state.tab, actions.onTab)
-            state.error?.let { Text(L10n.tr(it), color = Solan.danger, fontFamily = Vazir, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-            state.info?.let { Text(L10n.tr(it), color = Solan.green, fontFamily = Vazir, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+            state.error?.let {
+                Text(
+                    L10n.tr(it),
+                    color = Solan.danger,
+                    fontFamily = Vazir,
+                    modifier = Modifier.fillMaxWidth().clickable { actions.onDismissBanner() }.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            state.info?.let {
+                Text(
+                    L10n.tr(it),
+                    color = Solan.green,
+                    fontFamily = Vazir,
+                    modifier = Modifier.fillMaxWidth().clickable { actions.onDismissBanner() }.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
         }
     }
 }
@@ -305,8 +325,12 @@ private fun HomeTab(state: UiState, actions: ShellActions) {
         }
         Spacer(Modifier.height(12.dp))
         val liveExtra = state.unflushedBytes
-        UsageCard(state.account, liveExtra, state.accountFetchedAt, state.now, offline = state.info?.contains("آفلاین") == true)
+        UsageCard(state.account, liveExtra, state.accountFetchedAt, state.now, offline = state.offlineMode)
         Spacer(Modifier.height(12.dp))
+        if (state.updateInfo != null) {
+            UpdateBanner(state, actions)
+            Spacer(Modifier.height(12.dp))
+        }
         AnnouncementBanner(state.news, state.readNews, state.unread) { id -> actions.onOpenNews(id) }
         Spacer(Modifier.height(12.dp))
         Column(Modifier.fillMaxWidth().glass().padding(horizontal = 8.dp, vertical = 14.dp)) {
@@ -321,8 +345,8 @@ private fun HomeTab(state: UiState, actions: ShellActions) {
                 L10n.tr("دستگاه‌ها") to "sub",
                 L10n.tr("خرید و تمدید") to "buy",
                 L10n.tr("اشتراک") to "plan",
-                L10n.tr("اعلان‌ها") to "news",
-                L10n.tr("پشتیبانی") to "support",
+                L10n.tr("تنظیمات اتصال") to "vpnsettings",
+                L10n.tr("سایت‌های تحریمی") to "routes",
                 L10n.tr("واتساپ") to "whatsapp",
                 L10n.tr("تلگرام") to "tg",
                 L10n.tr("اینستاگرام") to "instagram",
@@ -456,9 +480,9 @@ private fun VpnTab(state: UiState, actions: ShellActions) {
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().height(112.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            VpnQuickCard(L10n.tr("سایت‌های تحریمی"), Icons.Outlined.AutoAwesome, listOf(Color(0xFF7C3AED), Color(0xFFC084FC)), Modifier.weight(1f)) { actions.onPage("routes") }
+            VpnQuickCard(L10n.tr("پشتیبانی"), Icons.Outlined.SupportAgent, listOf(Color(0xFF2AA7FF), Color(0xFF6AD0FF)), Modifier.weight(1f)) { actions.onPage("support") }
             VpnQuickCard(L10n.tr("هات‌اسپات"), Icons.Outlined.WifiTethering, listOf(Color(0xFF0F9F8A), Color(0xFF5BE0C8)), Modifier.weight(1f)) { actions.onPage("hotspot") }
-            VpnQuickCard(L10n.tr("تنظیمات اتصال"), Icons.Outlined.Tune, listOf(Color(0xFFFF8A3D), Color(0xFFFFC46A)), Modifier.weight(1f)) { actions.onPage("vpnsettings") }
+            VpnQuickCard(L10n.tr("اعلان‌ها"), Icons.Outlined.Notifications, listOf(Color(0xFFFF8A3D), Color(0xFFFFC46A)), Modifier.weight(1f)) { actions.onPage("news") }
         }
         Spacer(Modifier.height(12.dp))
         VpnPlanCard(state, liveExtra) { actions.onTab(3) }
@@ -527,20 +551,11 @@ private fun VpnMeter(fill: Float, color: Color, modifier: Modifier) {
 @Composable
 private fun ServersTab(state: UiState, actions: ShellActions) {
     var query by remember { mutableStateOf("") }
-    var protocol by remember { mutableStateOf("all") }
     var sort by remember { mutableStateOf("ping") }
     LaunchedEffect(state.testing) {
         if (state.testing) sort = "ping"
     }
-    val filtered = state.servers.filter { node ->
-        val category = when (state.serverFilter) {
-            "recommended" -> node.recommended
-            "ai" -> node.ai
-            "fav" -> node.id in state.favorites
-            else -> true
-        }
-        category && matchesProtocol(node, protocol) && matchesServerQuery(node, query)
-    }
+    val filtered = state.servers.filter { node -> matchesServerQuery(node, query) }
     val groups = sortCountryGroups(groupServersByCountry(filtered, state.pings), sort)
     val countries = state.servers.map { it.countryCode }.filter { it.isNotBlank() }.distinct().size
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -548,13 +563,36 @@ private fun ServersTab(state: UiState, actions: ShellActions) {
             Modifier.fillMaxWidth().glass().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                L10n.tr("دوباره"),
-                color = Solan.text,
-                fontFamily = Vazir,
-                fontSize = 13.sp,
-                modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF243056)).clickable { actions.onRefresh() }.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF243056))
+                    .clickable(enabled = !state.busy) { actions.onRefresh() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = Solan.accent,
+                    )
+                } else {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = L10n.tr("رفرش سرورها"),
+                        tint = Solan.text,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    L10n.tr(if (state.busy) "در حال به‌روزرسانی" else "رفرش سرورها"),
+                    color = Solan.text,
+                    fontFamily = Vazir,
+                    fontSize = 13.sp,
+                )
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(phaseLabel(state.phase), color = if (state.phase == VpnPhase.Connected) Solan.green else Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold)
@@ -575,17 +613,6 @@ private fun ServersTab(state: UiState, actions: ShellActions) {
             singleLine = true,
         )
         Spacer(Modifier.height(8.dp))
-        ChipRow(
-            listOf("recommended" to L10n.tr("پیشنهادی"), "countries" to L10n.tr("کشورها"), "fav" to L10n.tr("علاقه‌مندی‌ها")),
-            state.serverFilter,
-            actions.onFilter,
-        )
-        Spacer(Modifier.height(6.dp))
-        ChipRow(
-            listOf("vless" to "VLESS", "shadowsocks" to "Shadowsocks", "all" to L10n.tr("همه پروتکل‌ها"), "vmess" to "VMess", "trojan" to "Trojan"),
-            protocol,
-        ) { protocol = it }
-        Spacer(Modifier.height(6.dp))
         ChipRow(
             listOf("ping" to L10n.tr("کمترین پینگ"), "configs" to L10n.tr("بیشترین کانفیگ")),
             sort,
@@ -812,7 +839,7 @@ private fun SubscriptionTab(state: UiState, actions: ShellActions) {
             Text(jalali, color = Solan.muted, fontFamily = Vazir, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }
         Spacer(Modifier.height(12.dp))
-        UsageCard(account, liveExtra, state.accountFetchedAt, state.now, offline = state.info?.contains("آفلاین") == true)
+        UsageCard(account, liveExtra, state.accountFetchedAt, state.now, offline = state.offlineMode)
         Spacer(Modifier.height(12.dp))
         Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1001,7 +1028,7 @@ private fun deviceSeenLabel(raw: String): String {
 private fun SettingsTab(state: UiState, actions: ShellActions) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.5" }
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.10" }
     }
     val hotspotOn = state.lanShareOn() || state.localHotspotOn
     Column(
@@ -1047,6 +1074,8 @@ private fun SettingsTab(state: UiState, actions: ShellActions) {
             }
             Switch(checked = state.bootReconnect, onCheckedChange = actions.onBootReconnect)
         }
+        Spacer(Modifier.height(12.dp))
+        AppUpdateCard(state, version, actions)
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -1678,8 +1707,8 @@ private fun AboutPage(actions: ShellActions) {
         Back(actions)
         Text(L10n.tr("درباره"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 22.sp)
         Spacer(Modifier.height(8.dp))
-        Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۵"), color = Solan.text, fontFamily = Vazir)
-        Text(L10n.tr("سازنده این اپ مهران محسنی از صولان (قلعه گنج)"), color = Solan.muted, fontFamily = Vazir)
+        Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۱۰"), color = Solan.text, fontFamily = Vazir)
+        Text(L10n.tr("سازنده: مهران تیزهوش"), color = Solan.muted, fontFamily = Vazir)
     }
 }
 
@@ -2095,8 +2124,8 @@ private fun ReportsPage(state: UiState, actions: ShellActions) {
         Column(Modifier.fillMaxWidth().glass().padding(16.dp).clickable { actions.onPage("about") }) {
             Text(L10n.tr("درباره"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Spacer(Modifier.height(6.dp))
-            Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۵"), color = Solan.text, fontFamily = Vazir)
-            Text(L10n.tr("سازنده این اپ مهران محسنی از صولان (قلعه گنج)"), color = Solan.muted, fontFamily = Vazir, fontSize = 13.sp)
+            Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۱۰"), color = Solan.text, fontFamily = Vazir)
+            Text(L10n.tr("سازنده: مهران تیزهوش"), color = Solan.muted, fontFamily = Vazir, fontSize = 13.sp)
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -2165,6 +2194,8 @@ private fun toolIcon(target: String) = when (target) {
     "plan" -> Icons.Outlined.WorkspacePremium
     "support" -> Icons.Outlined.SupportAgent
     "news" -> Icons.Outlined.Notifications
+    "vpnsettings" -> Icons.Outlined.Tune
+    "routes" -> Icons.Outlined.AutoAwesome
     "faq" -> Icons.Outlined.HelpOutline
     "whatsapp" -> Icons.Outlined.Chat
     "instagram" -> Icons.Outlined.PhotoCamera
@@ -2185,6 +2216,8 @@ private fun toolColors(target: String): List<Color> = when (target) {
     "plan" -> listOf(Color(0xFFFFB020), Color(0xFFFFD36A))
     "news" -> listOf(Color(0xFFFF8A3D), Color(0xFFFFC46A))
     "support" -> listOf(Color(0xFF2AA7FF), Color(0xFF6AD0FF))
+    "vpnsettings" -> listOf(Color(0xFFFF8A3D), Color(0xFFFFC46A))
+    "routes" -> listOf(Color(0xFF7C3AED), Color(0xFFC084FC))
     "whatsapp" -> listOf(Color(0xFF1FAF6B), Color(0xFF5BE39A))
     "tg" -> listOf(Color(0xFF1E9BFF), Color(0xFF7AD4FF))
     "instagram" -> listOf(Color(0xFFE14B8A), Color(0xFFFFB15A))
@@ -2215,4 +2248,67 @@ fun flagEmoji(code: String): String {
     val first = Character.codePointAt(cc, 0) - 'A'.code + 0x1F1E6
     val second = Character.codePointAt(cc, 1) - 'A'.code + 0x1F1E6
     return String(Character.toChars(first)) + String(Character.toChars(second))
+}
+
+@Composable
+private fun UpdateBanner(state: UiState, actions: ShellActions) {
+    val info = state.updateInfo ?: return
+    Column(Modifier.fillMaxWidth().glass(18.dp).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                L10n.tr("نسخهٔ جدید موجود است") + " · v${info.versionName}",
+                color = Solan.accent,
+                fontFamily = Vazir,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Pill("v${info.versionName}", Solan.green)
+        }
+        if (info.changelogFa.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(info.changelogFa, color = Solan.muted, fontFamily = Vazir, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        GradientButton(L10n.tr("دانلود نسخهٔ جدید"), onClick = actions.onDownloadUpdate)
+    }
+}
+
+@Composable
+private fun AppUpdateCard(state: UiState, version: String, actions: ShellActions) {
+    Column(Modifier.fillMaxWidth().glass(22.dp).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(L10n.tr("به‌روزرسانی برنامه"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    L10n.tr("نسخهٔ فعلی") + ": " + version.toFaDigits(),
+                    color = Solan.muted,
+                    fontFamily = Vazir,
+                    fontSize = 12.sp,
+                )
+            }
+            if (state.updateInfo != null) {
+                Pill("v${state.updateInfo.versionName}", Solan.green)
+            }
+        }
+        if (state.updateStatus.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(L10n.tr(state.updateStatus), color = if (state.updateInfo != null) Solan.green else Solan.muted, fontFamily = Vazir, fontSize = 12.sp)
+        }
+        if (state.updateInfo?.changelogFa?.isNotBlank() == true) {
+            Spacer(Modifier.height(4.dp))
+            Text(state.updateInfo.changelogFa, color = Solan.muted, fontFamily = Vazir, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsGhost(
+                if (state.updateChecking) L10n.tr("در حال بررسی به‌روزرسانی...") else L10n.tr("بررسی به‌روزرسانی"),
+                Modifier.weight(1f),
+                actions.onCheckUpdate,
+            )
+            if (state.updateInfo != null) {
+                SettingsGhost(L10n.tr("دانلود نسخهٔ جدید"), Modifier.weight(1f), actions.onDownloadUpdate)
+            }
+        }
+    }
 }

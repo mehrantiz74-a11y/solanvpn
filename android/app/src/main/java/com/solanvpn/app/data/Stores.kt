@@ -400,6 +400,28 @@ object VpnFiles {
         File(context.filesDir, "vpn-desired.flag").delete()
     }
 
+    fun savedAllowedApps(saved: JSONObject?): List<String> {
+        val array = saved?.optJSONArray("allowed") ?: return emptyList()
+        val result = ArrayList<String>()
+        for (i in 0 until array.length()) {
+            val pkg = array.optString(i)
+            if (pkg.isNotBlank()) result.add(pkg)
+        }
+        return result
+    }
+
+    /**
+     * "Only these apps" from the most recent connection. The encrypted file remains
+     * after the active flag is cleared, and boot reconnect can still start a new one.
+     * If a saved file exists but cannot be read, throw so boot does not fall back
+     * to sending every app through the tunnel.
+     */
+    fun bootAllowedApps(context: Context): List<String> {
+        val blob = File(context.filesDir, "vpn-run.bin")
+        if (!blob.exists()) return emptyList()
+        return savedAllowedApps(JSONObject(String(KeyVault.cipher(context).decrypt(blob.readBytes()))))
+    }
+
     fun desired(context: Context): JSONObject? {
         val flag = File(context.filesDir, "vpn-desired.flag")
         val blob = File(context.filesDir, "vpn-run.bin")

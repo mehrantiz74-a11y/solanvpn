@@ -1,6 +1,7 @@
 package com.solanvpn.app.ui
 
 import com.solanvpn.app.data.Account
+import com.solanvpn.app.data.AppUpdateInfo
 import com.solanvpn.app.data.DeviceRow
 import com.solanvpn.app.data.DnsPreset
 import com.solanvpn.app.data.FaqItem
@@ -43,6 +44,7 @@ data class UiState(
     val instagramUrl: String = "",
     val resellerUrl: String = "",
     val offlineAvailable: Boolean = false,
+    val offlineMode: Boolean = false,
     val account: Account? = null,
     val servers: List<ServerNode> = emptyList(),
     val devices: List<DeviceRow> = emptyList(),
@@ -138,6 +140,12 @@ data class UiState(
     val hotspotAlwaysOn: Boolean = false,
     val hotspotPort: Int = 8080,
     val hotspotUp: Boolean = false,
+    val updateInfo: AppUpdateInfo? = null,
+    val updateChecking: Boolean = false,
+    val updateDownloading: Boolean = false,
+    val updateProgress: Int = 0,
+    val updateStatus: String = "",
+    val updateReadyFile: String = "",
 ) {
     fun lanShareOn(): Boolean = hotspotProxyEnabled || hotspotAlwaysOn || (hotspotAuto && hotspotUp)
 }

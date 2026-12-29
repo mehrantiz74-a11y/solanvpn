@@ -37,7 +37,18 @@
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th, td { text-align:right; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
     .muted { color:var(--muted); }
-    .hidden { display:none; }
+    .hidden { display:none !important; }
+    .dl-card { margin-bottom:16px; border-color:rgba(143,140,255,.45); background:linear-gradient(135deg, rgba(36,48,106,.75), rgba(21,26,46,.92)); }
+    .dl-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .dl-head h2 { margin:0; font-size:17px; }
+    .dl-meta { display:flex; gap:6px; flex-wrap:wrap; }
+    .dl-badge { background:#22284a; border:1px solid var(--line); border-radius:999px; padding:4px 12px; font-size:13px; color:var(--green); font-weight:700; }
+    .dl-badge.alt { color:var(--text); font-weight:500; }
+    .dl-url { direction:ltr; text-align:left; font-family:ui-monospace, Menlo, Consolas, monospace; font-size:14px; margin-top:10px; background:#0d1224; color:var(--text); border:1px solid var(--line); border-radius:12px; padding:10px 12px; word-break:break-all; user-select:all; -webkit-user-select:all; cursor:text; }
+    .dl-card .row button, .dl-card .row a.dl-btn { flex:0 0 auto; }
+    .dl-card a.dl-btn { display:inline-block; text-decoration:none; background:#149E78; color:#fff; border-radius:12px; padding:10px 14px; }
+    .dl-status { color:var(--green); font-size:13px; min-height:1.2em; margin:8px 0 0; }
+    @media (max-width:800px) { .dl-card .row button, .dl-card .row a.dl-btn { flex:1 1 140px; text-align:center; } .dl-url { font-size:12px; } }
     .err { color:#ffb4c0; min-height:1.2em; }
     @media (max-width:800px) { .layout { display:block; } nav { width:auto; display:flex; gap:6px; overflow:auto; border-left:0; } nav button { width:auto; white-space:nowrap; } }
   </style>
@@ -75,6 +86,23 @@
       <button id="logout">خروج</button>
     </nav>
     <main>
+      <section class="card dl-card" id="dl-card">
+        <div class="dl-head">
+          <h2>لینک دانلود آخرین نسخهٔ صولان وی‌پی‌ان</h2>
+          <div class="dl-meta">
+            {% if apk.version_name %}<span class="dl-badge">نسخه {{ apk.version_name_fa or apk.version_name }}</span>{% endif %}
+            {% if apk.size_mb %}<span class="dl-badge alt">حجم {{ apk.size_mb_fa or apk.size_mb }} مگابایت</span>{% endif %}
+          </div>
+        </div>
+        <p class="muted" style="margin:6px 0 0;font-size:13px;">این لینک را برای مشتری‌ها بفرستید تا آخرین نسخهٔ اپ را مستقیم دانلود و نصب کنند.</p>
+        <div id="dl-url" class="dl-url" dir="ltr" tabindex="0" aria-label="لینک دانلود">{{ apk.url }}</div>
+        <div class="row">
+          <button class="primary" type="button" id="dl-copy">کپی لینک</button>
+          <button class="ghost" type="button" id="dl-copy-msg" data-version="{{ apk.version_name }}">کپی متن آماده برای مشتری</button>
+          <a class="dl-btn" id="dl-direct" href="{{ apk.url }}" download="SolanVPN-universal.apk">دانلود مستقیم</a>
+        </div>
+        <p class="dl-status" id="dl-status" aria-live="polite"></p>
+      </section>
       <section data-view="dash"><h2>داشبورد</h2><div class="grid" id="stats"></div></section>
       <section data-view="users" class="hidden">
         <h2>کاربران</h2>
@@ -680,6 +708,62 @@
       await api("/api/v1/admin/settings", { method: "PUT", body: JSON.stringify(data) });
       alert("ذخیره شد");
     };
+    (function () {
+      const urlBox = $("dl-url");
+      const status = $("dl-status");
+      let timer = null;
+      function say(text) {
+        status.textContent = text;
+        clearTimeout(timer);
+        timer = setTimeout(() => { status.textContent = ""; }, 2500);
+      }
+      function fallbackCopy(text) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "0";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        let ok = false;
+        try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+        return ok;
+      }
+      async function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+          try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+        }
+        return fallbackCopy(text);
+      }
+      async function doCopy(text, btn, doneLabel) {
+        const original = btn.dataset.label || btn.textContent;
+        btn.dataset.label = original;
+        const ok = await copyText(text);
+        if (ok) {
+          btn.textContent = "کپی شد!";
+          say(doneLabel);
+          setTimeout(() => { btn.textContent = original; }, 1800);
+        } else {
+          const range = document.createRange();
+          range.selectNodeContents(urlBox);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          say("کپی خودکار انجام نشد؛ لینک انتخاب شد، آن را دستی کپی کنید.");
+        }
+      }
+      const dlUrl = () => urlBox.textContent.trim();
+      $("dl-copy").onclick = () => doCopy(dlUrl(), $("dl-copy"), "لینک دانلود کپی شد.");
+      $("dl-copy-msg").onclick = () => {
+        const v = $("dl-copy-msg").dataset.version;
+        const text = "دانلود آخرین نسخه اپلیکیشن صولان وی‌پی‌ان" + (v ? " (نسخه " + v + ")" : "") + ":\n" + dlUrl();
+        doCopy(text, $("dl-copy-msg"), "متن آماده برای مشتری کپی شد.");
+      };
+    })();
     if (token) { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); openPage("dash"); }
   </script>
 </body>

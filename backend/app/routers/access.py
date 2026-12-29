@@ -40,7 +40,7 @@ from app.models import (
 )
 from app.schemas import KeyLoginIn, LinkLoginIn, PushTokenIn, ReferralIn, ResellerRequestIn, TicketIn, TicketMessageIn
 from sqlalchemy import func
-from app.security import create_token
+from app.security import create_token, user_password_stamp
 
 router = APIRouter(prefix="/api/v1")
 TOPICS = {"technical", "payment", "account", "feedback", "other", "agency"}
@@ -54,6 +54,7 @@ def _token(request: Request, user: User, device_id: str) -> str:
         username=user.username,
         device_id=device_id,
         hours=24 * 30,
+        password_stamp=user_password_stamp(request.app.state.settings.secret_key, user.id, user.password_hash),
     )
 
 
@@ -208,7 +209,15 @@ async def save_push_token(
     device = await session.scalar(select(Device).where(Device.user_id == user.id, Device.device_id == device_id))
     if device is None or device.is_revoked:
         raise HTTPException(status_code=404, detail="دستگاه پیدا نشد")
-    device.push_token = body.token.strip()
+    token = body.token.strip()
+    # One FCM token belongs to one app install. If this phone re-registered under a
+    # new device row, drop the token from older rows so the phone is not pushed twice.
+    await session.execute(
+        update(Device)
+        .where(Device.push_token == token, Device.id != device.id)
+        .values(push_token="")
+    )
+    device.push_token = token
     device.last_seen = utcnow()
     return {"ok": True, "provider": body.provider or "fcm"}
 

@@ -216,7 +216,7 @@ object WidgetController {
     }
 
     private fun actionIntent(context: Context, action: String, request: Int): PendingIntent {
-        val intent = Intent(context, SolanVpnWidgetProvider::class.java).setAction(action)
+        val intent = Intent(context, SolanVpnWidgetActionReceiver::class.java).setAction(action)
         return PendingIntent.getBroadcast(context, request, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 

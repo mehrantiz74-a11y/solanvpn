@@ -127,7 +127,12 @@ object XrayConfig {
             )
         }
         appendLanInbounds(inbounds, allowLan, lanPort)
-        if (!full.has("stats")) full.put("stats", JSONObject())
+        if (!full.has("stats") || full.isNull("stats")) full.put("stats", JSONObject())
+        // Raw JSON configs must report traffic too; keep any other existing policy settings.
+        val policy = full.optJSONObject("policy") ?: JSONObject()
+        val system = policy.optJSONObject("system") ?: JSONObject()
+        system.put("statsOutboundUplink", true).put("statsOutboundDownlink", true)
+        full.put("policy", policy.put("system", system))
         val servers = JSONArray()
         dns.filter { it.isNotBlank() }.forEach { address ->
             servers.put(JSONObject().put("address", address).put("detour", "proxy"))
@@ -292,19 +297,30 @@ object XrayConfig {
     }
 
     private fun protocolOutbound(link: ParsedLink): JSONObject {
-        val settings = JSONObject().put("address", link.host).put("port", link.port).put("level", 8)
-        when (link.protocol) {
-            "vless" -> {
-                settings.put("id", link.user).put("encryption", link.method ?: "none")
-                if (!link.flow.isNullOrBlank() && link.network != "xhttp") settings.put("flow", link.flow)
+        val settings = if (link.protocol == "shadowsocks") {
+            val server = JSONObject()
+                .put("address", link.host)
+                .put("port", link.port)
+                .put("method", link.method?.ifBlank { null } ?: "aes-256-gcm")
+                .put("password", link.user)
+                .put("level", 8)
+                .put("uot", false)
+            JSONObject().put("servers", JSONArray().put(server))
+        } else {
+            val base = JSONObject().put("address", link.host).put("port", link.port).put("level", 8)
+            when (link.protocol) {
+                "vless" -> {
+                    base.put("id", link.user).put("encryption", link.method ?: "none")
+                    if (!link.flow.isNullOrBlank() && link.network != "xhttp") base.put("flow", link.flow)
+                }
+                "vmess" -> base.put("id", link.user).put("security", link.method ?: "auto")
+                "trojan" -> {
+                    base.put("password", link.user)
+                    if (!link.flow.isNullOrBlank()) base.put("flow", link.flow)
+                }
+                else -> base.put("password", link.user)
             }
-            "vmess" -> settings.put("id", link.user).put("security", link.method ?: "auto")
-            "trojan" -> {
-                settings.put("password", link.user)
-                if (!link.flow.isNullOrBlank()) settings.put("flow", link.flow)
-            }
-            "shadowsocks" -> settings.put("password", link.user).put("method", link.method ?: "aes-256-gcm")
-            else -> settings.put("password", link.user)
+            base
         }
         val outbound = JSONObject().put("protocol", link.protocol).put("settings", settings).put("tag", "proxy")
         outbound.put("streamSettings", stream(link))

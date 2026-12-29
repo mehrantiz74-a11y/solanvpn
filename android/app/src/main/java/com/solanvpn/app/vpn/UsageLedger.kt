@@ -3,6 +3,8 @@ package com.solanvpn.app.vpn
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 
 /**
  * Monotonic traffic ledger. Xray queryStats resets counters, so each poll is a
@@ -43,6 +45,13 @@ data class UsageCounters(
 
 object UsageLedger {
     private const val FILE = "usage-ledger.json"
+    private const val LOCK = "usage-ledger.lock"
+
+    /** Outbound tag of proxied traffic in XrayConfig ("direct", "block", "dns-out" are excluded). */
+    const val PROXY_TAG = "proxy"
+
+    /** Nesting depth of the cross-process lock on the current thread (re-entrant calls). */
+    private val depth = ThreadLocal<Int>()
 
     fun parseDeltas(raw: String): Pair<Long, Long> {
         var up = 0L
@@ -50,6 +59,10 @@ object UsageLedger {
         raw.split(';').forEach { part ->
             val bits = part.split(',')
             if (bits.size < 3) return@forEach
+            // Only proxied traffic counts against the user's quota. In split routing
+            // ("sanctioned sites only") the "direct" outbound carries ordinary traffic
+            // that never went through the VPN, and "block"/"dns-out" are not usage.
+            if (!bits[0].trim().equals(PROXY_TAG, ignoreCase = true)) return@forEach
             val value = bits[2].toLongOrNull() ?: 0L
             if (value <= 0L) return@forEach
             when (bits[1]) {
@@ -60,9 +73,43 @@ object UsageLedger {
         return up to down
     }
 
+    /**
+     * Serializes ledger access both between threads (@Synchronized) and between the
+     * UI process and the :vpn process (FileLock on a sibling lock file). Re-entrant
+     * on the same thread so add() can call read()/write() without
+     * OverlappingFileLockException.
+     */
     @Synchronized
-    fun read(context: Context): UsageCounters {
-        val file = File(context.filesDir, FILE)
+    private fun <T> locked(dir: File, block: () -> T): T {
+        val current = depth.get() ?: 0
+        if (current > 0) {
+            depth.set(current + 1)
+            try {
+                return block()
+            } finally {
+                depth.set(current)
+            }
+        }
+        depth.set(1)
+        try {
+            val lockFile = File(dir, LOCK)
+            return try {
+                RandomAccessFile(lockFile, "rw").use { handle ->
+                    handle.channel.lock().use { block() }
+                }
+            } catch (_: java.nio.channels.OverlappingFileLockException) {
+                block()
+            } catch (_: java.io.IOException) {
+                // Lock file unavailable: still run, the in-process monitor is held.
+                block()
+            }
+        } finally {
+            depth.set(0)
+        }
+    }
+
+    fun readFrom(dir: File): UsageCounters {
+        val file = File(dir, FILE)
         if (!file.exists()) return UsageCounters()
         return try {
             val json = JSONObject(file.readText())
@@ -79,8 +126,13 @@ object UsageLedger {
         }
     }
 
-    @Synchronized
-    fun write(context: Context, counters: UsageCounters) {
+    /**
+     * Atomic replace: write + fsync the temp file, then rename it over the target.
+     * On Android/Linux rename() replaces an existing file in the same directory
+     * atomically, so the old file is never deleted first and a crash can never
+     * leave the ledger missing.
+     */
+    fun writeTo(dir: File, counters: UsageCounters) {
         val json = JSONObject()
             .put("lifetimeUp", counters.lifetimeUp)
             .put("lifetimeDown", counters.lifetimeDown)
@@ -88,25 +140,39 @@ object UsageLedger {
             .put("reportedDown", counters.reportedDown)
             .put("account", counters.account)
             .put("epoch", counters.epoch)
-        val file = File(context.filesDir, FILE)
-        val tmp = File(context.filesDir, "$FILE.tmp")
-        tmp.writeText(json.toString())
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) file.writeText(json.toString())
+        val bytes = json.toString().toByteArray(Charsets.UTF_8)
+        val file = File(dir, FILE)
+        val tmp = File(dir, "$FILE.tmp")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            fos.fd.sync()
+        }
+        if (!tmp.renameTo(file)) {
+            // Extremely rare fallback: overwrite in place, then drop the temp file.
+            FileOutputStream(file).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            tmp.delete()
+        }
     }
 
-    @Synchronized
-    fun add(context: Context, up: Long, down: Long): UsageCounters {
-        val next = read(context).add(up, down)
-        write(context, next)
-        return next
+    fun read(context: Context): UsageCounters = locked(context.filesDir) { readFrom(context.filesDir) }
+
+    fun write(context: Context, counters: UsageCounters) = locked(context.filesDir) { writeTo(context.filesDir, counters) }
+
+    fun add(context: Context, up: Long, down: Long): UsageCounters = locked(context.filesDir) {
+        val next = readFrom(context.filesDir).add(up, down)
+        writeTo(context.filesDir, next)
+        next
     }
 
-    @Synchronized
-    fun markReported(context: Context, up: Long, down: Long): UsageCounters {
-        val next = read(context).markReported(up, down)
-        write(context, next)
-        return next
+    fun markReported(context: Context, up: Long, down: Long): UsageCounters = locked(context.filesDir) {
+        val next = readFrom(context.filesDir).markReported(up, down)
+        writeTo(context.filesDir, next)
+        next
     }
 
     fun rebound(current: UsageCounters, account: String, epoch: Long): UsageCounters {
@@ -120,17 +186,16 @@ object UsageLedger {
         return current.copy(account = cleanAccount, epoch = maxOf(current.epoch, epoch.coerceAtLeast(0L)))
     }
 
-    @Synchronized
-    fun bindAccount(context: Context, account: String, epoch: Long): UsageCounters {
-        val next = rebound(read(context), account, epoch)
-        write(context, next)
-        return next
+    fun bindAccount(context: Context, account: String, epoch: Long): UsageCounters = locked(context.filesDir) {
+        val next = rebound(readFrom(context.filesDir), account, epoch)
+        writeTo(context.filesDir, next)
+        next
     }
 
-    @Synchronized
-    fun clear(context: Context) {
-        write(context, UsageCounters())
+    fun clear(context: Context) = locked(context.filesDir) {
         val file = File(context.filesDir, FILE)
         if (file.exists()) file.delete()
+        File(context.filesDir, "$FILE.tmp").delete()
+        Unit
     }
 }

@@ -28,7 +28,7 @@ from app.models import Announcement, Device, Faq, GuestDeviceGrant, Server, User
 from app.ratelimit import client_ip, enforce_rate_limit, release_login_attempt, reserve_login_attempt
 from app.sanitize import sanitize_report_text
 from app.schemas import GuestIn, HeartbeatIn, LoginIn, ReportIn
-from app.security import create_token, hash_password, verify_password
+from app.security import create_token, hash_password, verify_password, user_password_stamp
 
 router = APIRouter(prefix="/api/v1")
 
@@ -41,6 +41,7 @@ def _token(request: Request, user: User, device_id: str) -> str:
         username=user.username,
         device_id=device_id,
         hours=24 * 30,
+        password_stamp=user_password_stamp(request.app.state.settings.secret_key, user.id, user.password_hash),
     )
 
 

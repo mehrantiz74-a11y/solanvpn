@@ -137,3 +137,40 @@ class DiagnosticStore(private val file: File) {
         fun androidVersion(): String = Build.VERSION.RELEASE ?: ""
     }
 }
+
+class ErrorReportPolicy(private val cooldownMs: Long = COOLDOWN_MS) {
+    private val recent = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun shouldReport(summary: String, nowMs: Long): Boolean {
+        val key = summary.trim()
+        if (key.isEmpty()) return false
+        val cutoff = nowMs - cooldownMs
+        recent.entries.removeIf { it.value < cutoff }
+        val last = recent[key]
+        if (last != null && nowMs - last < cooldownMs) return false
+        recent[key] = nowMs
+        return true
+    }
+
+    companion object {
+        const val COOLDOWN_MS = 60_000L
+
+        fun buildReportLogs(
+            summary: String,
+            rawLogText: String,
+            maxLines: Int = 50,
+            maxChars: Int = 4000,
+        ): String {
+            val tail = rawLogText
+                .lineSequence()
+                .map { it.trimEnd() }
+                .filter { it.isNotBlank() }
+                .toList()
+                .takeLast(maxLines)
+                .joinToString("\n")
+            val sanitized = LogSanitizer.sanitize(tail, maxChars).trim()
+            return sanitized.ifBlank { LogSanitizer.sanitize(summary, maxChars) }
+        }
+    }
+}

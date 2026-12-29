@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import hashlib
+import hmac
+
 import bcrypt
 import jwt
 
@@ -31,6 +34,7 @@ def create_token(
     device_id: str | None = None,
     hours: int = 24 * 30,
     token_version: int | None = None,
+    password_stamp: str | None = None,
 ) -> str:
     now = datetime.utcnow()
     payload = {
@@ -43,6 +47,8 @@ def create_token(
     }
     if token_version is not None:
         payload["tv"] = int(token_version)
+    if password_stamp is not None:
+        payload["pwd"] = password_stamp
     token = jwt.encode(payload, secret, algorithm="HS256")
     if isinstance(token, bytes):
         return token.decode("utf-8")
@@ -51,3 +57,13 @@ def create_token(
 
 def decode_token(token: str, secret: str) -> dict:
     return jwt.decode(token, secret, algorithms=["HS256"])
+
+
+def password_session_key(user_id: int) -> str:
+    # Stored in the existing settings table; no database schema change.
+    return f"user_password_session:{user_id}"
+
+
+def user_password_stamp(secret: str, user_id: int, password_hash: str) -> str:
+    message = f"solan-user-password-session:{user_id}:{password_hash}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()

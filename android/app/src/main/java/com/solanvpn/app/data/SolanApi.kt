@@ -15,6 +15,17 @@ class SolanApi(
         .writeTimeout(20, TimeUnit.SECONDS)
         .build(),
 ) {
+    fun fetchAppUpdate(base: String): AppUpdateInfo {
+        val json = call(base, "/api/app-update", "GET", null, null)
+        return AppUpdateInfo(
+            versionCode = json.optInt("version_code", 0),
+            versionName = json.optString("version_name").trim(),
+            downloadUrl = json.optString("download_url").trim(),
+            changelogFa = json.optString("changelog_fa").trim(),
+            force = json.optBoolean("force", false),
+        )
+    }
+
     fun health(base: String): Boolean = try {
         call(base, "/api/v1/health", "GET", null, null).optBoolean("ok")
     } catch (_: Throwable) {

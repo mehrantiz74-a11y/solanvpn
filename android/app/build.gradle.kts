@@ -10,8 +10,25 @@ plugins {
 }
 
 val keystoreProperties = Properties().apply {
-    val file = rootProject.file("keystore.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    val override = System.getenv("SOLAN_KEYSTORE_PROPERTIES")?.trim().orEmpty()
+    val local = rootProject.file("keystore.properties")
+    val external = File("/workspace/solanvpn-secrets/keystore.properties")
+    val file = when {
+        override.isNotEmpty() -> rootProject.file(override).also {
+            if (!it.isFile) throw GradleException("SOLAN_KEYSTORE_PROPERTIES does not point to a readable file")
+        }
+        local.isFile -> local
+        else -> external
+    }
+    if (file.isFile) file.inputStream().use { load(it) }
+    mapOf(
+        "storeFile" to "SOLAN_KEYSTORE_FILE",
+        "storePassword" to "SOLAN_KEYSTORE_PASSWORD",
+        "keyAlias" to "SOLAN_KEY_ALIAS",
+        "keyPassword" to "SOLAN_KEY_PASSWORD",
+    ).forEach { (property, variable) ->
+        System.getenv(variable)?.takeIf { it.isNotEmpty() }?.let { setProperty(property, it) }
+    }
 }
 
 val libv2rayUrl = "https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.11/libv2ray.aar"
@@ -52,6 +69,9 @@ tasks.register("fetchLibv2ray") {
 val googleServicesAssets = layout.buildDirectory.dir("generated/googleServicesAssets")
 
 tasks.register("prepareGoogleServices") {
+    // Track the source file, otherwise Gradle treats an earlier run (before
+    // google-services.json existed) as up-to-date and the APK ships without it.
+    inputs.files(file("google-services.json")).optional().withPropertyName("googleServicesJson")
     outputs.dir(googleServicesAssets)
     doLast {
         val out = googleServicesAssets.get().asFile
@@ -75,8 +95,8 @@ android {
         applicationId = "com.solanvpn.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.0.5"
+        versionCode = 12
+        versionName = "2.0.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -94,12 +114,15 @@ android {
         }
     }
 
+    val releaseStorePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
     signingConfigs {
-        create("release") {
-            storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-            storePassword = keystoreProperties.getProperty("storePassword")
-            keyAlias = keystoreProperties.getProperty("keyAlias")
-            keyPassword = keystoreProperties.getProperty("keyPassword")
+        if (releaseStorePath.isNotEmpty()) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath)
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
         }
     }
 
@@ -109,7 +132,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
             isMinifyEnabled = false

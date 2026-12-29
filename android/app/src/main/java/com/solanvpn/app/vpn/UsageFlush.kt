@@ -69,12 +69,27 @@ object UsageAuth {
 object UsageFlush {
     private val lock = Any()
 
-    fun flush(context: Context): Boolean = guarded(context) {
-        reportLocked(context) != null || UsageAuth.read(context) == null
+    fun flush(context: Context): FlushResult = guarded(context) {
+        reportResultLocked(context)
     }
 
+    /**
+     * Heartbeat for the UI process. A 401/403 (blocked device, invalid session) is
+     * returned as a HeartbeatResult with disconnect = true and authRejected = true
+     * instead of being swallowed, so the open app can stop the tunnel too.
+     */
     fun report(context: Context): HeartbeatResult? = guarded(context) {
-        reportLocked(context)
+        val outcome = reportResultLocked(context)
+        if (outcome.authRejected) {
+            HeartbeatResult(
+                account = com.solanvpn.app.data.Account(),
+                disconnect = true,
+                authRejected = true,
+                message = outcome.message,
+            )
+        } else {
+            outcome.heartbeat
+        }
     }
 
     fun clearSession(context: Context) = guarded(context) {
@@ -112,8 +127,50 @@ object UsageFlush {
             val session = cache.load()
             if (session != null) cache.save(session.copy(account = result.account))
             result
+        } catch (error: com.solanvpn.app.data.ApiException) {
+            if (error.status == 401 || error.status == 403) {
+                return HeartbeatResult(
+                    account = com.solanvpn.app.data.Account(),
+                    disconnect = true,
+                    authRejected = true,
+                    message = rejectionMessage(error.message),
+                )
+            }
+            null
         } catch (_: Throwable) {
             null
         }
     }
+
+    private fun reportResultLocked(context: Context): FlushResult {
+        if (UsageAuth.read(context) == null) return FlushResult(reported = true)
+        val result = reportLocked(context) ?: return FlushResult(reported = false)
+        if (result.authRejected) {
+            return FlushResult(reported = false, disconnect = true, message = result.message, authRejected = true)
+        }
+        val blocked = AccountGuard.shouldDisconnect(result.account.status, result.disconnect)
+        return FlushResult(
+            reported = true,
+            disconnect = blocked,
+            message = if (blocked) AccountGuard.message(result.account.status) else "",
+            heartbeat = result,
+        )
+    }
+
+    fun rejectionMessage(detail: String?): String {
+        val text = detail?.trim().orEmpty()
+        if (text.isBlank() || text == "خطای سرور") return DEFAULT_REJECTION
+        return text
+    }
+
+    const val DEFAULT_REJECTION = "نشست یا اشتراک شما غیرفعال شده است"
 }
+
+/** Outcome of a usage report, including whether the tunnel must be torn down. */
+data class FlushResult(
+    val reported: Boolean,
+    val disconnect: Boolean = false,
+    val message: String = "",
+    val authRejected: Boolean = false,
+    val heartbeat: HeartbeatResult? = null,
+)

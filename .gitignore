@@ -20,3 +20,32 @@ backend/**/__pycache__/
 *.keystore
 android/keystore.properties
 android/keystore/
+
+# Firebase client config (contains the public Android API key); supplied locally at build time.
+android/app/google-services.json
+**/firebase-adminsdk*.json
+
+# Signing material and credentials must never be committed.
+**/*.jks
+**/*.keystore
+**/*.p12
+**/*.pfx
+**/keystore.properties
+solanvpn-secrets/
+solanvpn-signing/
+
+google-services.json
+*firebase-adminsdk*.json
+**/*.pem
+**/*.key
+.env.*
+!.env.example
+solanvpn-secrets
+
+# Build outputs and caches
+.kotlin/
+*.apk
+*.aab
+*.sqlite
+*.sqlite3
+*.log

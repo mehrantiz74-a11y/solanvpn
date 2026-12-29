@@ -1,9 +1,9 @@
-# SolanVPN handoff — v2.0.5
+# SolanVPN handoff — v2.0.10
 
 This bundle is the ready-to-build SolanVPN project. It contains source only. It does **not** contain passwords, `.env`, databases, the release keystore, or `keystore.properties`.
 
 Package: `com.solanvpn.app`  
-Version: `2.0.5` (`versionCode` 7)  
+Version: `2.0.10` (`versionCode` 12)  
 Default API: `https://solan.mehransrv.ir`
 
 The release app uses HTTPS only. Cleartext HTTP is disabled, including the old address `http://185.252.151.77`.
@@ -53,7 +53,7 @@ apksigner verify --verbose android/app/build/outputs/apk/arm64/release/app-arm64
 aapt2 dump badging android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
 ```
 
-Expect `com.solanvpn.app`, `versionName='2.0.5'`, `versionCode='7'`, no `debuggable`, and native lib `arm64-v8a`.
+Expect `com.solanvpn.app`, `versionName='2.0.10'`, `versionCode='12'`, no `debuggable`, and native lib `arm64-v8a`.
 
 Unit tests:
 
@@ -115,3 +115,7 @@ Change the admin password and secret on the server after install. Those values a
 ## What this handoff excludes
 
 `.git/`, `.venv/`, `venv/`, `build/`, `.gradle/`, `.idea/`, `__pycache__/`, `.pytest_cache/`, `*.db`, `*.sqlite*`, `.env`, `*.jks`, `*.keystore`, `local.properties`, and `keystore.properties`.
+
+## Firebase and signing key
+
+Place `google-services.json` in `android/app/` before building. On the server, set `FCM_SERVICE_ACCOUNT_FILE` to the path of the Firebase Admin SDK service-account JSON file. The signing key and both Firebase configuration files are not stored in this repository.

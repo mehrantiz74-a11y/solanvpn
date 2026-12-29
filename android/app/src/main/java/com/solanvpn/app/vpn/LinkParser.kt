@@ -139,39 +139,59 @@ object LinkParser {
     }
 
     private fun parseShadowsocks(uri: String): ParsedLink? {
-        var body = uri.substring(5)
+        var body = uri.substring(5).trim()
         var name = ""
         val hash = body.lastIndexOf('#')
         if (hash >= 0) {
             name = decode(body.substring(hash + 1))
             body = body.substring(0, hash)
         }
-        val userAndHost = if ('@' in body) {
-            val user = body.substringBeforeLast('@')
-            val host = body.substringAfterLast('@')
-            val decodedUser = if (':' in user) decode(user) else (decodeLoose(user) ?: decode(user))
-            decodedUser to host
-        } else {
-            val decoded = decodeLoose(body) ?: return null
-            if ('@' !in decoded) return null
-            decoded.substringBeforeLast('@') to decoded.substringAfterLast('@')
+        var rawQuery: String? = null
+        val qMark = body.indexOf('?')
+        if (qMark >= 0) {
+            rawQuery = body.substring(qMark + 1)
+            body = body.substring(0, qMark)
         }
-        if (':' !in userAndHost.first) return null
-        val method = userAndHost.first.substringBefore(':')
-        val password = userAndHost.first.substringAfter(':')
-        val hostPart = userAndHost.second
+        val userPart: String
+        var hostPart: String
+        if ('@' in body) {
+            val rawUser = body.substringBeforeLast('@')
+            hostPart = body.substringAfterLast('@')
+            userPart = if (':' in rawUser) decode(rawUser) else (decodeLoose(rawUser) ?: decode(rawUser))
+        } else {
+            val decoded = decodeLoose(body.trimEnd('/')) ?: return null
+            if ('@' !in decoded) return null
+            userPart = decoded.substringBeforeLast('@')
+            hostPart = decoded.substringAfterLast('@')
+            val innerQ = hostPart.indexOf('?')
+            if (innerQ >= 0) {
+                if (rawQuery.isNullOrBlank()) rawQuery = hostPart.substring(innerQ + 1)
+                hostPart = hostPart.substring(0, innerQ)
+            }
+        }
+        if (':' !in userPart) return null
+        val method = userPart.substringBefore(':').trim()
+        val password = userPart.substringAfter(':')
+        if (method.isEmpty()) return null
+
+        val cleanHostPart = hostPart.substringBefore('/').trim()
         val host: String
         val port: Int
-        if (hostPart.startsWith("[")) {
-            val end = hostPart.indexOf(']')
-            if (end < 0) return null
-            host = hostPart.substring(1, end)
-            port = hostPart.substring(end + 2).toIntOrNull() ?: return null
+        if (cleanHostPart.startsWith("[")) {
+            val end = cleanHostPart.indexOf(']')
+            if (end < 0 || cleanHostPart.length <= end + 2 || cleanHostPart[end + 1] != ':') return null
+            host = cleanHostPart.substring(1, end).trim()
+            port = cleanHostPart.substring(end + 2).toIntOrNull() ?: return null
         } else {
-            host = hostPart.substringBeforeLast(':')
-            port = hostPart.substringAfterLast(':').toIntOrNull() ?: return null
+            if (':' !in cleanHostPart) return null
+            host = cleanHostPart.substringBeforeLast(':').trim()
+            port = cleanHostPart.substringAfterLast(':').toIntOrNull() ?: return null
         }
-        if (host.isBlank() || port <= 0) return null
+        if (host.isBlank() || port !in 1..65535) return null
+
+        val query = queryMap(rawQuery)
+        val network = normalizeNetwork(query["type"] ?: query["network"])
+        val security = normalizeSecurity(query["security"])
         return ParsedLink(
             protocol = "shadowsocks",
             name = name.ifBlank { host },
@@ -179,23 +199,26 @@ object LinkParser {
             port = port,
             user = password,
             method = method,
-            network = "tcp",
-            security = null,
-            sni = null,
-            fingerprint = null,
-            alpn = null,
-            publicKey = null,
-            shortId = null,
-            spiderX = null,
+            network = network,
+            security = security,
+            sni = query["sni"] ?: query["peer"],
+            fingerprint = query["fp"],
+            alpn = query["alpn"],
+            publicKey = query["pbk"],
+            shortId = query["sid"],
+            spiderX = query["spx"],
             flow = null,
-            path = null,
-            hostHeader = null,
-            headerType = null,
-            serviceName = null,
-            grpcMode = null,
-            xhttpMode = null,
-            xhttpExtra = null,
-            insecure = false,
+            path = query["path"],
+            hostHeader = query["host"],
+            headerType = query["headerType"],
+            serviceName = query["serviceName"],
+            grpcMode = query["mode"],
+            xhttpMode = query["mode"],
+            xhttpExtra = query["extra"],
+            insecure = query["allowInsecure"] == "1" ||
+                query["allowInsecure"].equals("true", true) ||
+                query["insecure"] == "1" ||
+                query["insecure"].equals("true", true),
             uri = uri.trim(),
         )
     }

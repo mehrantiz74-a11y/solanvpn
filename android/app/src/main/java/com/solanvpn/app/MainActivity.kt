@@ -253,6 +253,9 @@ class MainActivity : ComponentActivity() {
         onHotspotAuto = vm::setHotspotAuto,
         onHotspotAlwaysOn = vm::setHotspotAlwaysOn,
         onHotspotPort = vm::setHotspotPort,
+        onCheckUpdate = { vm.checkForUpdates(silent = false) },
+        onDownloadUpdate = vm::downloadAndInstallUpdate,
+        onDismissBanner = vm::dismissMessages,
     )
 
     override fun onResume() {

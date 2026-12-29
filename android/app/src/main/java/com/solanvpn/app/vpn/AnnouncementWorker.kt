@@ -1,10 +1,14 @@
 package com.solanvpn.app.vpn
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -37,6 +41,25 @@ class AnnouncementWorker(context: Context, params: WorkerParameters) : Coroutine
     }
 
     companion object {
+        private const val NETWORK_MIGRATION = "periodic_network_constraint_v1"
+
+        private fun networkConstraints(): Constraints =
+            Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+        internal fun periodicRequest(): PeriodicWorkRequest =
+            PeriodicWorkRequestBuilder<AnnouncementWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(networkConstraints())
+                .build()
+
+        internal fun immediateRequest(): OneTimeWorkRequest =
+            OneTimeWorkRequestBuilder<AnnouncementWorker>()
+                .setConstraints(networkConstraints())
+                .build()
+
+        internal fun periodicPolicy(networkMigrationDone: Boolean): ExistingPeriodicWorkPolicy =
+            if (networkMigrationDone) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.UPDATE
+
+        @Synchronized
         fun schedule(context: Context) {
             WorkManagerStartup.scheduleSafely {
                 val app = context.applicationContext
@@ -46,15 +69,28 @@ class AnnouncementWorker(context: Context, params: WorkerParameters) : Coroutine
                 }
                 if (!WorkManager.isInitialized()) return@scheduleSafely
                 val manager = WorkManager.getInstance(app)
-                manager.enqueueUniquePeriodicWork(
+                val settings = app.getSharedPreferences("solan-announcement-scheduler", Context.MODE_PRIVATE)
+                val migrated = settings.getBoolean(NETWORK_MIGRATION, false)
+                // Apply the network constraint once to jobs created by older versions.
+                // UPDATE preserves the existing periodic timing; later calls keep the job.
+                val periodic = manager.enqueueUniquePeriodicWork(
                     "solan-announcements",
-                    ExistingPeriodicWorkPolicy.UPDATE,
-                    PeriodicWorkRequestBuilder<AnnouncementWorker>(15, TimeUnit.MINUTES).build(),
+                    periodicPolicy(migrated),
+                    periodicRequest(),
                 )
+                if (!migrated) {
+                    val result = periodic.result
+                    result.addListener({
+                        runCatching {
+                            result.get()
+                            settings.edit().putBoolean(NETWORK_MIGRATION, true).apply()
+                        }
+                    }, java.util.concurrent.Executor { command -> command.run() })
+                }
                 manager.enqueueUniqueWork(
                     "solan-announcements-now",
                     ExistingWorkPolicy.REPLACE,
-                    OneTimeWorkRequestBuilder<AnnouncementWorker>().build(),
+                    immediateRequest(),
                 )
             }
         }

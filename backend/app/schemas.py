@@ -203,3 +203,10 @@ class SettingsIn(BaseModel):
     support_instagram_url: str | None = None
     reseller_url: str | None = None
 
+
+class AppUpdateOut(BaseModel):
+    version_code: int
+    version_name: str
+    download_url: str
+    changelog_fa: str = ""
+    force: bool = False

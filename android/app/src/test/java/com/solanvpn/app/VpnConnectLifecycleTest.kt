@@ -30,10 +30,11 @@ class VpnConnectLifecycleTest {
     }
 
     @Test
-    fun connectTimeoutFiresAtTwelveSeconds() {
-        assertFalse(VpnConnectPolicy.timedOut(VpnPhase.Connecting, 1_000L, 12_999L))
-        assertTrue(VpnConnectPolicy.timedOut(VpnPhase.Connecting, 1_000L, 13_000L))
-        assertFalse(VpnConnectPolicy.timedOut(VpnPhase.Connected, 1_000L, 30_000L))
+    fun connectTimeoutFiresAtTwentyFiveSeconds() {
+        assertFalse(VpnConnectPolicy.timedOut(VpnPhase.Connecting, 1_000L, 13_000L))
+        assertFalse(VpnConnectPolicy.timedOut(VpnPhase.Connecting, 1_000L, 25_999L))
+        assertTrue(VpnConnectPolicy.timedOut(VpnPhase.Connecting, 1_000L, 26_000L))
+        assertFalse(VpnConnectPolicy.timedOut(VpnPhase.Connected, 1_000L, 60_000L))
     }
 
     @Test
@@ -140,17 +141,18 @@ class VpnConnectLifecycleTest {
     @Test
     fun usageDeltasDoNotDoubleCountAndSurviveOfflineRetry() {
         val parsed = UsageLedger.parseDeltas("proxy,uplink,100;proxy,downlink,40;direct,uplink,5;")
-        assertEquals(105L, parsed.first)
+        // direct traffic is not counted against the quota (only the proxy outbound is).
+        assertEquals(100L, parsed.first)
         assertEquals(40L, parsed.second)
 
         var ledger = UsageCounters().add(parsed.first, parsed.second)
-        assertEquals(145L, ledger.unflushed())
+        assertEquals(140L, ledger.unflushed())
         val sentUp = ledger.lifetimeUp
         val sentDown = ledger.lifetimeDown
         // Offline: report fails, reported counters stay put.
-        assertEquals(145L, ledger.unflushed())
+        assertEquals(140L, ledger.unflushed())
         ledger = ledger.add(10L, 0L)
-        assertEquals(155L, ledger.unflushed())
+        assertEquals(150L, ledger.unflushed())
         ledger = ledger.markReported(sentUp, sentDown)
         assertEquals(10L, ledger.unflushed())
         // Same counters reported again add nothing new.

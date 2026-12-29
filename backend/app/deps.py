@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import session_dependency
 from app.models import AdminUser, Device, Setting, User
-from app.security import decode_token
+import hmac
+
+from app.security import decode_token, password_session_key, user_password_stamp
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -106,6 +108,12 @@ async def current_user(
         raise HTTPException(status_code=401, detail="کاربر پیدا نشد")
     if user.is_guest and not await guest_enabled(session):
         raise HTTPException(status_code=403, detail="ورود مهمان غیرفعال است")
+    changed = await session.get(Setting, password_session_key(user.id))
+    if changed is not None:
+        presented = payload.get("pwd")
+        expected = user_password_stamp(request.app.state.settings.secret_key, user.id, user.password_hash)
+        if not isinstance(presented, str) or not hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=401, detail="رمز عبور تغییر کرده است؛ دوباره وارد شوید")
     device_id = (payload.get("device_id") or "").strip()
     if device_id:
         device = await session.scalar(

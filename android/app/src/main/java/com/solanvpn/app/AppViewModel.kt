@@ -11,7 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.solanvpn.app.data.ApiException
 import com.solanvpn.app.data.Bootstrap
 import com.solanvpn.app.data.CacheStore
+import com.solanvpn.app.data.AppUpdater
 import com.solanvpn.app.data.DiagnosticStore
+import com.solanvpn.app.data.ErrorReportPolicy
 import com.solanvpn.app.data.LogSanitizer
 import com.solanvpn.app.data.CachedSession
 import com.solanvpn.app.data.HistoryEntry
@@ -51,11 +53,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -65,6 +73,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val api = SolanApi()
     private val vpn = VpnBridge(app)
     private val diagnostics = DiagnosticStore(app)
+    private val errorReportPolicy = ErrorReportPolicy()
+    private val reportFlushMutex = Mutex()
+    private var updateCheckedOnce = false
     private var lastConnectionError = ""
     private val pinger = PingTester()
     private val localHotspot = com.solanvpn.app.vpn.LocalHotspot(app)
@@ -87,6 +98,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         vpn.bind()
+        viewModelScope.launch(handler) {
+            _state
+                .map { it.info to it.error }
+                .distinctUntilChanged()
+                .collectLatest { (info, error) ->
+                    if (info == null && error == null) return@collectLatest
+                    delay(3_000L)
+                    _state.update { current ->
+                        if (current.info == info && current.error == error) {
+                            current.copy(info = null, error = null)
+                        } else {
+                            current
+                        }
+                    }
+                }
+        }
         viewModelScope.launch(handler) {
             while (true) {
                 delay(2500)
@@ -267,6 +294,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val stored = prefs.current()
         L10n.applyLanguage(stored.language)
         Solan.apply(stored.theme)
+        if (!updateCheckedOnce) {
+            updateCheckedOnce = true
+            viewModelScope.launch(handler) { checkForUpdates(silent = true) }
+        }
         val cached = cache.load()
         _state.update {
             it.copy(
@@ -458,13 +489,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun dismissMessages() {
+        _state.update { it.copy(info = null, error = null) }
+    }
+
     fun refreshAll() {
         viewModelScope.launch(handler) {
             val stored = prefs.current()
-            if (stored.apiBase.isBlank() || stored.token.isBlank()) return@launch
+            if (stored.apiBase.isBlank() || stored.token.isBlank()) {
+                _state.update { it.copy(error = "برای تازه‌سازی سرورها باید وارد حساب شوید") }
+                return@launch
+            }
             _state.update { it.copy(busy = true) }
-            refresh(stored.apiBase, stored.token, stored.seenNews)
-            _state.update { it.copy(busy = false) }
+            val ok = refresh(stored.apiBase, stored.token, stored.seenNews)
+            _state.update { it.copy(busy = false, info = if (ok) "فهرست سرورها به‌روز شد" else it.info) }
         }
     }
 
@@ -556,6 +594,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     selectedDnsId = if (shownDns.any { preset -> preset.id == it.selectedDnsId }) it.selectedDnsId else shownDns.firstOrNull()?.id ?: 0L,
                     selectedServerId = if (it.selectedServerId == 0L) servers.firstOrNull()?.id ?: 0L else it.selectedServerId,
                     offlineAvailable = true,
+                    offlineMode = false,
                     error = null,
                 )
             }
@@ -579,6 +618,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 apiBase = cached.apiBase.ifBlank { it.apiBase },
                 accountFetchedAt = System.currentTimeMillis(),
                 selectedServerId = cached.servers.firstOrNull()?.id ?: 0L,
+                offlineMode = true,
                 info = "حالت آفلاین: کانفیگ‌های ذخیره‌شده",
             )
         }
@@ -674,13 +714,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val beat = withContext(Dispatchers.IO) {
                     runCatching { com.solanvpn.app.vpn.UsageFlush.report(getApplication()) }.getOrNull()
                 }
-                if (beat != null) {
+                if (beat != null && beat.authRejected) {
+                    // 401/403: device blocked or session invalid. Stop the tunnel even
+                    // though no account payload came back.
+                    if (_state.value.phase == VpnPhase.Connected || _state.value.phase == VpnPhase.Connecting) {
+                        disconnect()
+                    }
+                    _state.update { it.copy(error = beat.message.ifBlank { "نشست یا اشتراک شما غیرفعال شده است" }) }
+                } else if (beat != null) {
                     val account = beat.account
                     val ledger = com.solanvpn.app.vpn.UsageLedger.read(getApplication())
                     reportedSession = ledger.lifetimeTotal
                     val base = snap.apiBase
                     val servers = if (com.solanvpn.app.vpn.AccountGuard.shouldDisconnect(account.status, beat.disconnect)) {
                         emptyList()
+                    } else if (_state.value.servers.isEmpty()) {
+                        // Quota/subscription was renewed after the list was cleared:
+                        // fetch the servers again instead of staying empty forever.
+                        withContext(Dispatchers.IO) {
+                            runCatching { serversOrEmpty(base, token) }.getOrDefault(emptyList())
+                        }
                     } else {
                         _state.value.servers
                     }
@@ -1211,18 +1264,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun installedApps(): List<AppInfo> {
         val pm = getApplication<Application>().packageManager
-        val flags = PackageManager.GET_META_DATA
-        val list = if (Build.VERSION.SDK_INT >= 33) {
-            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(flags.toLong()))
+        val selfPkg = getApplication<Application>().packageName
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = if (Build.VERSION.SDK_INT >= 33) {
+            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
         } else {
             @Suppress("DEPRECATION")
-            pm.getInstalledApplications(flags)
+            pm.queryIntentActivities(launcherIntent, 0)
         }
-        return list.mapNotNull { info ->
-            if (info.packageName == getApplication<Application>().packageName) return@mapNotNull null
-            val system = info.flags and ApplicationInfo.FLAG_SYSTEM != 0
-            AppInfo(info.packageName, info.loadLabel(pm).toString(), system)
-        }.sortedBy { it.label }
+        val seen = LinkedHashMap<String, AppInfo>()
+        for (ri in resolved) {
+            val ai = ri.activityInfo?.applicationInfo ?: continue
+            val pkg = ai.packageName
+            if (pkg.isBlank() || pkg == selfPkg || seen.containsKey(pkg)) continue
+            val system = ai.flags and ApplicationInfo.FLAG_SYSTEM != 0
+            val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
+            seen[pkg] = AppInfo(pkg, label, system)
+        }
+        return seen.values.sortedBy { it.label }
     }
 
     private fun deviceModel(): String = listOf(Build.MANUFACTURER, Build.MODEL).joinToString(" ").take(120)
@@ -1592,12 +1651,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_state.value.updateChecking || _state.value.updateDownloading) return
+        viewModelScope.launch(handler) {
+            if (!silent) {
+                _state.update { it.copy(updateChecking = true, updateStatus = "در حال بررسی به‌روزرسانی...") }
+            }
+            val base = _state.value.apiBase.ifBlank { prefs.current().apiBase }.ifBlank { "https://solan.mehransrv.ir" }
+            val result = withContext(Dispatchers.IO) { runCatching { api.fetchAppUpdate(base) } }
+            result.onSuccess { remote ->
+                val available = AppUpdater.isUpdateAvailable(appVersionCode(), remote)
+                _state.update {
+                    it.copy(
+                        updateChecking = false,
+                        updateInfo = if (available) remote else null,
+                        updateStatus = when {
+                            available -> "نسخهٔ جدید ${remote.versionName} موجود است"
+                            silent -> it.updateStatus
+                            else -> "برنامه به‌روز است"
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        updateChecking = false,
+                        updateStatus = if (silent) it.updateStatus else (err.message ?: "خطا در بررسی به‌روزرسانی"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _state.value.updateInfo ?: return
+        val outcome = runCatching { AppUpdater.openDownloadInBrowser(getApplication(), info.downloadUrl) }
+        outcome.onSuccess {
+            val msg = "لینک دانلود نسخهٔ جدید در مرورگر باز شد"
+            _state.update { it.copy(updateStatus = msg, info = msg) }
+        }.onFailure { err ->
+            val msg = err.message ?: "باز کردن لینک دانلود ناموفق بود"
+            _state.update { it.copy(updateStatus = msg, error = msg) }
+        }
+    }
+
     private fun recordConnectionFailure(message: String) {
         val summary = LogSanitizer.sanitize(message, 240)
+        if (!errorReportPolicy.shouldReport(summary, System.currentTimeMillis())) return
+        val realLogs = ErrorReportPolicy.buildReportLogs(summary, diagnostics.logText())
         diagnostics.record(
             type = "error",
             summary = summary,
-            logs = summary,
+            logs = realLogs,
             deviceModel = DiagnosticStore.deviceModel(),
             androidVersion = DiagnosticStore.androidVersion(),
             appVersion = appVersion(),
@@ -1608,12 +1713,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun flushPendingReports() {
-        if (!_state.value.crashAutoSend) return
+    private suspend fun flushPendingReports() = reportFlushMutex.withLock {
+        if (!_state.value.crashAutoSend) return@withLock
         val base = _state.value.apiBase.ifBlank { prefs.current().apiBase }
-        if (base.isBlank()) return
+        if (base.isBlank()) return@withLock
         val pending = diagnostics.pending()
-        if (pending.isEmpty()) return
+        if (pending.isEmpty()) return@withLock
         val sent = mutableSetOf<String>()
         pending.forEach { report ->
             val ok = withContext(Dispatchers.IO) {
@@ -1637,7 +1742,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun appVersion(): String = runCatching {
         getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "2.0.5" }
+    }.getOrNull().orEmpty().ifBlank { "2.0.10" }
+
+    private fun appVersionCode(): Int = runCatching {
+        val info = getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt() else @Suppress("DEPRECATION") info.versionCode
+    }.getOrDefault(12)
 
     override fun onCleared() {
         announcements?.cancel()

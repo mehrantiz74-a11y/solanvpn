@@ -27,6 +27,9 @@ data class HeartbeatResult(
     val account: Account,
     val disconnect: Boolean = false,
     val trafficResetEpoch: Long = 0L,
+    /** True when the server answered 401/403 (blocked device or invalid session). */
+    val authRejected: Boolean = false,
+    val message: String = "",
 )
 
 data class ServerNode(
@@ -109,3 +112,11 @@ data class CachedSession(
 )
 
 class ApiException(val status: Int, message: String) : Exception(message)
+
+data class AppUpdateInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val downloadUrl: String,
+    val changelogFa: String = "",
+    val force: Boolean = false,
+)
