@@ -1,9 +1,9 @@
-# SolanVPN handoff — v2.0.12
+# SolanVPN handoff — v2.0.13
 
 This bundle is the ready-to-build SolanVPN project. It contains source only. It does **not** contain passwords, `.env`, databases, the release keystore, or `keystore.properties`.
 
 Package: `com.solanvpn.app`  
-Version: `2.0.12` (`versionCode` 14)  
+Version: `2.0.13` (`versionCode` 15)  
 Default API: `https://solan.mehransrv.ir`
 
 The release app uses HTTPS only. Cleartext HTTP is disabled, including the old address `http://185.252.151.77`.
@@ -53,7 +53,7 @@ apksigner verify --verbose android/app/build/outputs/apk/arm64/release/app-arm64
 aapt2 dump badging android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
 ```
 
-Expect `com.solanvpn.app`, `versionName='2.0.12'`, `versionCode='14'`, no `debuggable`, and native lib `arm64-v8a`.
+Expect `com.solanvpn.app`, `versionName='2.0.13'`, `versionCode='15'`, no `debuggable`, and native lib `arm64-v8a`.
 
 Unit tests:
 

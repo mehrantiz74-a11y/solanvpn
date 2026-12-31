@@ -8,8 +8,8 @@ def test_app_update_returns_default_when_file_missing(client, tmp_path, monkeypa
     res = client.get("/api/app-update")
     assert res.status_code == 200
     body = res.json()
-    assert body["version_code"] == 14
-    assert body["version_name"] == "2.0.12"
+    assert body["version_code"] == 15
+    assert body["version_name"] == "2.0.13"
     assert body["download_url"] == "https://solan.mehransrv.ir/download/SolanVPN-universal.apk"
     assert isinstance(body["changelog_fa"], str)
     assert body["force"] is False
@@ -46,8 +46,8 @@ def test_app_update_ignores_invalid_json_or_non_https_url(client, tmp_path, monk
     release.write_text(
         json.dumps(
             {
-                "version_code": 14,
-                "version_name": "2.0.12",
+                "version_code": 15,
+                "version_name": "2.0.13",
                 "download_url": "http://insecure.example.com/a.apk",
             }
         ),
@@ -57,5 +57,5 @@ def test_app_update_ignores_invalid_json_or_non_https_url(client, tmp_path, monk
     res = client.get("/api/app-update")
     assert res.status_code == 200
     body = res.json()
-    assert body["version_code"] == 14
+    assert body["version_code"] == 15
     assert body["download_url"].startswith("https://solan.mehransrv.ir/")

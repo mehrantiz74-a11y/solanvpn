@@ -15,10 +15,10 @@ router = APIRouter()
 
 DEFAULT_RELEASE_FILE = "/opt/solanvpn/backend/data/app_release.json"
 DEFAULT_APP_RELEASE = {
-    "version_code": 14,
-    "version_name": "2.0.12",
+    "version_code": 15,
+    "version_name": "2.0.13",
     "download_url": "https://solan.mehransrv.ir/download/SolanVPN-universal.apk",
-    "changelog_fa": "اتصال خودکار خیلی سریع‌تر با حافظهٔ نتیجهٔ تست‌ها، اتصال دوبارهٔ تقریباً فوری، اتصال درجا بعد از انتخاب کشور، تست پینگ بسیار سریع‌تر و انتقال خودکار به سرور بهتر بدون قطع اتصال",
+    "changelog_fa": "رفع مشکل اتصال در گوشی‌های شیائومی، اتصال خودکار به سرور با کمترین پینگ، دکمهٔ اتصال سریع‌تر، ماندن نتیجهٔ تست پینگ تا بستن برنامه، نمایش تعداد اعلان‌های خوانده‌نشده و بهبود پایداری",
     "force": False,
 }
 
