@@ -54,6 +54,13 @@ class SolanVpnService : VpnService() {
     private var currentSanctionedOnly = false
     private val watchdog = WatchdogTracker()
     private val watchdogBusy = AtomicBoolean(false)
+    private val bgOptimizeBusy = AtomicBoolean(false)
+    @Volatile private var hasUpgradedThisSession = false
+    @Volatile private var currentServerRealDelayMs = -1L
+    private var activeConfigJson = ""
+    private var activeDns: List<String> = listOf("1.1.1.1")
+    private var activeExcluded: List<String> = emptyList()
+    private var activeAllowed: List<String> = emptyList()
     private var failures = 0
     private var failoverHops = 0
     private val failoverTried = LinkedHashSet<Long>()
@@ -233,6 +240,9 @@ class SolanVpnService : VpnService() {
         currentAutoSelect = data.getBoolean(EXTRA_AUTO_SELECT, false)
         currentCountryFilter = data.getString(EXTRA_COUNTRY_FILTER).orEmpty()
         currentSanctionedOnly = false
+        hasUpgradedThisSession = false
+        currentServerRealDelayMs = -1L
+        bgOptimizeBusy.set(false)
         promote("در حال اتصال")
         push()
         try {
@@ -246,6 +256,10 @@ class SolanVpnService : VpnService() {
             val dns = data.getStringArrayList(EXTRA_DNS) ?: arrayListOf("1.1.1.1")
             val excluded = data.getStringArrayList(EXTRA_EXCLUDED) ?: arrayListOf()
             val allowed = data.getStringArrayList(EXTRA_ALLOWED) ?: arrayListOf()
+            activeConfigJson = config
+            activeDns = dns
+            activeExcluded = excluded
+            activeAllowed = allowed
             val established = openTun(dns, excluded, allowed) ?: throw IllegalStateException("اجازهٔ VPN داده نشده است")
             synchronized(gate) { tun = established }
             val core = controller ?: CoreBridge.open(callbacks()).also { controller = it }
@@ -316,6 +330,9 @@ class SolanVpnService : VpnService() {
         failoverHops = 0
         failoverTried.clear()
         failoverCurrent = null
+        hasUpgradedThisSession = false
+        currentServerRealDelayMs = -1L
+        bgOptimizeBusy.set(false)
         watchdog.reset(connectedAt, 0L)
         watchdogBusy.set(false)
         registerNet()
@@ -349,73 +366,167 @@ class SolanVpnService : VpnService() {
         val domains = if (prefs.sanctionedOnly) prefs.routeDomains else emptyList()
         val sanctionedOnly = domains.isNotEmpty()
         val allowLan = prefs.allowLan(LanAddress.hotspotUp())
+        activeDns = dns
+        activeExcluded = excluded
+        activeAllowed = allowed
 
+        val nowMs = System.currentTimeMillis()
+        val netKey = NetworkFingerprint.current(this)
+        val cache = ServerProbeCacheStore.load(this, nowMs)
+        val blacklisted = ServerBlacklistStore.activeIds(this, nowMs)
+
+        // 1) WARM CACHE FAST PATH: reconnect within 30 min on the same network connects IMMEDIATELY
+        //    to the cached good server without blocking on probes or synchronous data checks.
+        val warmWinner = FastConnectPolicy.pickWarmCachedWinner(pool, cache, netKey, blacklisted, nowMs)
+        if (warmWinner != null) {
+            val (node, cachedDelay) = warmWinner
+            val link = LinkParser.parse(node.configUri)
+            if (link != null) {
+                val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, allowLan, prefs.hotspotPort, LanAuth.forConfig(this, prefs.hotspotPort))
+                title = node.name
+                currentServerId = node.id
+                currentServerRealDelayMs = cachedDelay
+                activeConfigJson = config
+                message = "در حال اتصال به ${node.name}…"
+                promote(message)
+                push()
+                val established = openTun(dns, excluded, allowed) ?: throw IllegalStateException("اجازهٔ VPN داده نشده است")
+                synchronized(gate) { tun = established }
+                val core = controller ?: CoreBridge.open(callbacks()).also { controller = it }
+                val started = try {
+                    startCore(core, config, established.fd, token, BestLocationPolicy.AUTO_CONNECT_TIMEOUT_MS)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (cancelConnect.get() || generation.get() != token) {
+                    stopCore()
+                    closeTun()
+                    return
+                }
+                if (started) {
+                    currentSanctionedOnly = sanctionedOnly
+                    message = ""
+                    VpnFiles.writeDesired(
+                        this,
+                        config,
+                        "proxy",
+                        node.name,
+                        excluded,
+                        allowed,
+                        dns,
+                        serverId = node.id,
+                        autoSelect = true,
+                        countryFilter = currentCountryFilter,
+                    )
+                    finishConnected(token)
+                    val needsBg = !cache.hasRecentBgScan(netKey, nowMs) && pool.size > 1
+                    scheduleAutoPostConnectVerifyAndOptimize(
+                        core = core,
+                        connectedNode = node,
+                        pool = pool,
+                        netKey = netKey,
+                        dns = dns,
+                        domains = domains,
+                        fragment = prefs.fragment,
+                        blockAds = prefs.blockAds,
+                        allowLan = allowLan,
+                        hotspotPort = prefs.hotspotPort,
+                        sanctionedOnly = sanctionedOnly,
+                        token = token,
+                        runBgOptimize = needsBg,
+                    )
+                    return
+                } else {
+                    ServerBlacklistStore.markBad(this, node.id)
+                    ServerProbeCacheStore.update(this) { it.invalidateServer(netKey, node.id, System.currentTimeMillis()) }
+                    stopCore()
+                    closeTun()
+                }
+            }
+        }
+
+        // 2) COLD CACHE FAST PATH: direct high-concurrency parallel Xray probes ordered by
+        //    worked protocols + nearby countries + protocol diversity. Returns on the VERY FIRST
+        //    server that passes real data!
         message = BestLocationPolicy.MSG_TESTING
         promote(message)
         push()
 
-        val blacklisted = ServerBlacklistStore.activeIds(this)
-
-        // Fast path: the last server that really passed data is tried first with one
-        // real-delay probe (max ~2 s). If it answers, skip the TCP ping of every server
-        // and the parallel probe, and connect to it directly.
-        val lastGoodId = LastGoodServerStore.read(this)
-        val lastGood = pool.firstOrNull { it.id == lastGoodId && it.id !in blacklisted }
-        var lastGoodOk = false
-        if (lastGood != null) {
-            val delay = probeOne(lastGood, dns, prefs.fragment, FastProbePolicy.LAST_GOOD_TIMEOUT_MS, token)
-            if (cancelConnect.get() || generation.get() != token) return
-            lastGoodOk = delay > 0L
-        }
-
-        val tcpPings: Map<Long, Int>
-        val probeCandidates: List<com.solanvpn.app.data.ServerNode>
-        val realDelays: Map<Long, Long>
-        if (lastGoodOk && lastGood != null) {
-            tcpPings = emptyMap()
-            probeCandidates = listOf(lastGood)
-            realDelays = mapOf(lastGood.id to 1L)
-        } else {
-            tcpPings = tcpPingAll(pool, token)
-            if (cancelConnect.get() || generation.get() != token) return
-            val skip = if (lastGood != null) blacklisted + lastGood.id else blacklisted
-            probeCandidates = BestLocationPolicy.selectProbeCandidates(pool, tcpPings, skip)
-            realDelays = measureRealDelays(probeCandidates, dns, prefs.fragment, token)
-            if (cancelConnect.get() || generation.get() != token) return
-        }
-
-        val ranked = BestLocationPolicy.rankCandidates(
-            probeCandidates = probeCandidates,
-            realDelays = realDelays,
-            allServers = pool,
-            tcpPings = tcpPings,
-            blacklistedIds = blacklisted,
-            maxAttempts = BestLocationPolicy.MAX_AUTO_ATTEMPTS,
+        val freshBlacklisted = ServerBlacklistStore.activeIds(this)
+        val wave1 = FastConnectPolicy.selectProbeWave(
+            servers = pool,
+            cache = cache,
+            networkKey = netKey,
+            blacklistedIds = freshBlacklisted,
+            nowMs = System.currentTimeMillis(),
+            waveSize = FastConnectPolicy.FIRST_WAVE_SIZE,
         )
-        // Keep the other probed servers as later fallbacks, and if the last-good server
-        // failed its quick probe do not try it first again.
-        val candidates = ArrayList<com.solanvpn.app.data.ServerNode>()
-        if (lastGoodOk && lastGood != null) candidates.add(lastGood)
-        for (node in ranked) {
-            if (candidates.size >= BestLocationPolicy.MAX_AUTO_ATTEMPTS) break
-            if (candidates.none { it.id == node.id } && !(lastGood != null && !lastGoodOk && node.id == lastGood.id)) {
-                candidates.add(node)
+        val wave1Result = probeWaveFirstWinner(wave1, dns, prefs.fragment, netKey, token)
+        if (cancelConnect.get() || generation.get() != token) return
+
+        val candidates = ArrayList<Pair<com.solanvpn.app.data.ServerNode, Long>>()
+        val seenIds = HashSet<Long>()
+        for (pair in wave1Result.winners) {
+            if (seenIds.add(pair.first.id)) candidates.add(pair)
+        }
+
+        // If Wave 1 found zero data-passing servers, do a fast 48-thread TCP sweep (<= 1.5s)
+        // on the remaining servers and probe Wave 2 of 16 TCP-responsive hosts in parallel.
+        if (candidates.isEmpty()) {
+            val triedWave1 = wave1.map { it.id }.toSet()
+            val remaining = pool.filter { it.id !in triedWave1 && it.id !in freshBlacklisted }
+            if (remaining.isNotEmpty()) {
+                val tcpPings = tcpPingAll(remaining, token)
+                if (cancelConnect.get() || generation.get() != token) return
+                ServerProbeCacheStore.update(this) { it.recordTcpPings(netKey, tcpPings, System.currentTimeMillis()) }
+                val updatedCache = ServerProbeCacheStore.load(this)
+                val wave2 = FastConnectPolicy.selectProbeWave(
+                    servers = pool,
+                    cache = updatedCache,
+                    networkKey = netKey,
+                    blacklistedIds = freshBlacklisted,
+                    triedIds = triedWave1,
+                    nowMs = System.currentTimeMillis(),
+                    extraTcpPings = tcpPings,
+                    waveSize = FastConnectPolicy.SECOND_WAVE_SIZE,
+                )
+                val wave2Result = probeWaveFirstWinner(wave2, dns, prefs.fragment, netKey, token)
+                if (cancelConnect.get() || generation.get() != token) return
+                for (pair in wave2Result.winners) {
+                    if (seenIds.add(pair.first.id)) candidates.add(pair)
+                }
+                // Fallback if measureOutboundDelay failed everywhere on this device/network
+                if (candidates.isEmpty()) {
+                    val tcpFallback = remaining
+                        .filter { (tcpPings[it.id] ?: -1) >= 0 }
+                        .sortedBy { tcpPings[it.id] ?: Int.MAX_VALUE }
+                        .take(BestLocationPolicy.MAX_AUTO_ATTEMPTS)
+                    for (node in tcpFallback) {
+                        if (seenIds.add(node.id)) candidates.add(node to -1L)
+                    }
+                }
+            }
+        }
+
+        // Last resort fallback: try wave1 nodes directly via tunnel connect + verify
+        if (candidates.isEmpty()) {
+            for (node in wave1.take(BestLocationPolicy.MAX_AUTO_ATTEMPTS)) {
+                if (seenIds.add(node.id)) candidates.add(node to -1L)
             }
         }
         if (candidates.isEmpty()) throw IllegalStateException(BestLocationPolicy.MSG_ALL_FAILED)
 
-        // Index loop so the list can be refreshed while falling back.
-        var index = 0
-        var alternativesRefreshed = false
-        while (index < candidates.size) {
-            val candidate = candidates[index]
-            index += 1
+        var attempt = 0
+        for ((candidate, probeDelay) in candidates.take(BestLocationPolicy.MAX_AUTO_ATTEMPTS)) {
+            attempt += 1
             if (cancelConnect.get() || generation.get() != token) return
             val link = LinkParser.parse(candidate.configUri) ?: continue
             val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, allowLan, prefs.hotspotPort, LanAuth.forConfig(this, prefs.hotspotPort))
             title = candidate.name
             currentServerId = candidate.id
-            message = if (index == 1) {
+            currentServerRealDelayMs = probeDelay
+            activeConfigJson = config
+            message = if (attempt == 1) {
                 "در حال اتصال به ${candidate.name}…"
             } else {
                 "${BestLocationPolicy.MSG_NEXT_SERVER} (${candidate.name})"
@@ -433,11 +544,6 @@ class SolanVpnService : VpnService() {
                 ServerBlacklistStore.markBad(this, candidate.id)
                 stopCore()
                 closeTun()
-                if (lastGoodOk && lastGood != null && candidate.id == lastGood.id && !alternativesRefreshed) {
-                    alternativesRefreshed = true
-                    refreshAutoAlternatives(candidates, index, pool, lastGood.id, dns, prefs.fragment, token)
-                    if (cancelConnect.get() || generation.get() != token) return
-                }
                 continue
             }
             if (!started || cancelConnect.get() || generation.get() != token) {
@@ -446,34 +552,34 @@ class SolanVpnService : VpnService() {
                 return
             }
 
-            message = BestLocationPolicy.MSG_VERIFYING
-            push()
-            val dataOk = verifyTunnelData(core, sanctionedOnly, token)
-            if (cancelConnect.get() || generation.get() != token) {
-                stopCore()
-                closeTun()
-                return
-            }
-            if (!dataOk) {
-                ServerBlacklistStore.markBad(this, candidate.id)
-                stopCore()
-                closeTun()
-                message = BestLocationPolicy.MSG_NEXT_SERVER
-                promote(message)
+            // If this candidate was NOT pre-verified by measureOutboundDelay, verify synchronously now.
+            if (probeDelay <= 0L) {
+                message = BestLocationPolicy.MSG_VERIFYING
                 push()
-                // The remembered server was accepted on its quick probe alone, so the
-                // remaining alternatives were never freshly measured. Measure them now.
-                if (lastGoodOk && lastGood != null && candidate.id == lastGood.id && !alternativesRefreshed) {
-                    alternativesRefreshed = true
-                    refreshAutoAlternatives(candidates, index, pool, lastGood.id, dns, prefs.fragment, token)
-                    if (cancelConnect.get() || generation.get() != token) return
+                val dataOk = verifyTunnelData(core, sanctionedOnly, token)
+                if (cancelConnect.get() || generation.get() != token) {
+                    stopCore()
+                    closeTun()
+                    return
                 }
-                continue
+                if (!dataOk) {
+                    ServerBlacklistStore.markBad(this, candidate.id)
+                    stopCore()
+                    closeTun()
+                    message = BestLocationPolicy.MSG_NEXT_SERVER
+                    promote(message)
+                    push()
+                    continue
+                }
             }
 
-            // Verified working tunnel!
+            // Connected to a working server! Mark Connected IMMEDIATELY and optimize in background.
+            val sig = ProtocolSignature.of(candidate)
             ServerBlacklistStore.markGood(this, candidate.id)
             LastGoodServerStore.write(this, candidate.id)
+            ServerProbeCacheStore.update(this) {
+                it.recordLastGood(netKey, candidate.id, sig, probeDelay, System.currentTimeMillis())
+            }
             currentSanctionedOnly = sanctionedOnly
             message = ""
             VpnFiles.writeDesired(
@@ -489,29 +595,447 @@ class SolanVpnService : VpnService() {
                 countryFilter = currentCountryFilter,
             )
             finishConnected(token)
+            scheduleAutoPostConnectVerifyAndOptimize(
+                core = core,
+                connectedNode = candidate,
+                pool = pool,
+                netKey = netKey,
+                dns = dns,
+                domains = domains,
+                fragment = prefs.fragment,
+                blockAds = prefs.blockAds,
+                allowLan = allowLan,
+                hotspotPort = prefs.hotspotPort,
+                sanctionedOnly = sanctionedOnly,
+                token = token,
+                runBgOptimize = pool.size > 1,
+            )
             return
         }
         throw IllegalStateException(BestLocationPolicy.MSG_ALL_FAILED)
     }
 
-    private fun scheduleManualVerify(core: CoreController, sanctionedOnly: Boolean, token: Int) {
-        val thread = Thread({
+    private fun scheduleAutoPostConnectVerifyAndOptimize(
+        core: CoreController,
+        connectedNode: com.solanvpn.app.data.ServerNode,
+        pool: List<com.solanvpn.app.data.ServerNode>,
+        netKey: String,
+        dns: List<String>,
+        domains: List<String>,
+        fragment: String,
+        blockAds: Boolean,
+        allowLan: Boolean,
+        hotspotPort: Int,
+        sanctionedOnly: Boolean,
+        token: Int,
+        runBgOptimize: Boolean,
+    ) {
+        val t = Thread({
             try {
-                Thread.sleep(1500L)
+                Thread.sleep(900L)
             } catch (_: InterruptedException) {
                 return@Thread
             }
             if (cancelConnect.get() || generation.get() != token) return@Thread
-            val ok = verifyTunnelData(core, sanctionedOnly, token)
+            val verifyDelay = verifyTunnelDataDelay(core, sanctionedOnly, token)
             if (cancelConnect.get() || generation.get() != token) return@Thread
+            if (verifyDelay <= 0L) {
+                // Server stopped passing data right after connect: blacklist and switch cleanly.
+                ServerBlacklistStore.markBad(this, connectedNode.id)
+                ServerProbeCacheStore.update(this) {
+                    it.invalidateServer(netKey, connectedNode.id, System.currentTimeMillis())
+                }
+                worker.post {
+                    if (token != generation.get() || cancelConnect.get() || machine.phase != VpnPhase.Connected) return@post
+                    if (sessionDown > 0L) return@post
+                    message = BestLocationPolicy.MSG_NEXT_SERVER
+                    push()
+                    val saved = VpnFiles.desired(this@SolanVpnService) ?: return@post
+                    val nextBundle = bundleOf(saved).apply {
+                        putBoolean(EXTRA_REPLACE, true)
+                        putBoolean(EXTRA_AUTO_SELECT, true)
+                    }
+                    connect(nextBundle)
+                }
+                return@Thread
+            }
+
+            // Data flows cleanly! Update cache with live delay.
+            val sig = ProtocolSignature.of(connectedNode)
+            val measured = if (verifyDelay > 1L) verifyDelay else currentServerRealDelayMs.takeIf { it > 0L } ?: 200L
+            currentServerRealDelayMs = measured
+            LastGoodServerStore.write(this, connectedNode.id)
+            ServerProbeCacheStore.update(this) {
+                it.recordLastGood(netKey, connectedNode.id, sig, measured, System.currentTimeMillis())
+            }
+
+            if (runBgOptimize && !hasUpgradedThisSession && bgOptimizeBusy.compareAndSet(false, true)) {
+                try {
+                    runBackgroundOptimize(
+                        connectedNode = connectedNode,
+                        currentDelayMs = measured,
+                        pool = pool,
+                        netKey = netKey,
+                        dns = dns,
+                        domains = domains,
+                        fragment = fragment,
+                        blockAds = blockAds,
+                        allowLan = allowLan,
+                        hotspotPort = hotspotPort,
+                        token = token,
+                    )
+                } finally {
+                    bgOptimizeBusy.set(false)
+                }
+            }
+        }, "solan-auto-optimize")
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun runBackgroundOptimize(
+        connectedNode: com.solanvpn.app.data.ServerNode,
+        currentDelayMs: Long,
+        pool: List<com.solanvpn.app.data.ServerNode>,
+        netKey: String,
+        dns: List<String>,
+        domains: List<String>,
+        fragment: String,
+        blockAds: Boolean,
+        allowLan: Boolean,
+        hotspotPort: Int,
+        token: Int,
+    ) {
+        try {
+            Thread.sleep(FastConnectPolicy.BG_SCAN_START_DELAY_MS)
+        } catch (_: InterruptedException) {
+            return
+        }
+        if (cancelConnect.get() || generation.get() != token || hasUpgradedThisSession) return
+
+        val nowMs = System.currentTimeMillis()
+        val cache = ServerProbeCacheStore.load(this, nowMs)
+        val blacklisted = ServerBlacklistStore.activeIds(this, nowMs)
+        val bgCandidates = FastConnectPolicy.selectBgCandidates(
+            servers = pool,
+            cache = cache,
+            networkKey = netKey,
+            blacklistedIds = blacklisted,
+            excludeIds = setOf(connectedNode.id),
+            nowMs = nowMs,
+            limit = FastConnectPolicy.BG_SCAN_BATCH_SIZE,
+        )
+        if (bgCandidates.isEmpty()) {
+            ServerProbeCacheStore.update(this) { it.markBgScanDone(netKey, System.currentTimeMillis()) }
+            return
+        }
+
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(
+            FastConnectPolicy.BG_SCAN_CONCURRENCY.coerceAtMost(bgCandidates.size.coerceAtLeast(1)),
+        )
+        val done = java.util.concurrent.ExecutorCompletionService<Pair<com.solanvpn.app.data.ServerNode, Long>>(exec)
+        val measured = ArrayList<Pair<com.solanvpn.app.data.ServerNode, Long>>()
+        try {
+            var submitted = 0
+            for (node in bgCandidates) {
+                val link = LinkParser.parse(node.configUri) ?: continue
+                val probeConfig = runCatching { XrayConfig.probe(link, dns, fragment) }.getOrNull() ?: continue
+                done.submit {
+                    val ms = if (cancelConnect.get() || generation.get() != token) -1L
+                    else CoreBridge.measureOutboundDelay(probeConfig, BestLocationPolicy.PROBE_URLS.first())
+                    node to ms
+                }
+                submitted += 1
+            }
+            val deadline = SystemClock.elapsedRealtime() + FastConnectPolicy.BG_SCAN_TIMEOUT_MS
+            var received = 0
+            while (received < submitted) {
+                if (cancelConnect.get() || generation.get() != token) break
+                val left = deadline - SystemClock.elapsedRealtime()
+                if (left <= 0L) break
+                val fut = done.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+                received += 1
+                val pair = try {
+                    fut.get()
+                } catch (_: Throwable) {
+                    continue
+                }
+                measured.add(pair)
+            }
+        } finally {
+            exec.shutdownNow()
+        }
+
+        if (cancelConnect.get() || generation.get() != token) return
+
+        // Persist all discovered latencies & protocol stats for the next 30 minutes!
+        val recordTime = System.currentTimeMillis()
+        ServerProbeCacheStore.update(this, recordTime) { c ->
+            for ((node, ms) in measured) {
+                c.recordRealResult(netKey, node.id, ProtocolSignature.of(node), ms, recordTime)
+            }
+            c.markBgScanDone(netKey, recordTime)
+        }
+
+        // Check if we found a significantly faster server (combining fresh cache + this batch).
+        val updatedCache = ServerProbeCacheStore.load(this, recordTime)
+        val freshDelays = updatedCache.freshRealDelays(netKey, recordTime)
+        val bestCandidate = pool
+            .asSequence()
+            .filter { it.id != connectedNode.id && it.id !in blacklisted }
+            .mapNotNull { n -> freshDelays[n.id]?.takeIf { it > 0L }?.let { n to it } }
+            .minByOrNull { it.second }
+
+        if (bestCandidate != null && FastConnectPolicy.shouldUpgrade(
+                currentServerId = connectedNode.id,
+                currentDelayMs = currentDelayMs,
+                candidateServerId = bestCandidate.first.id,
+                candidateDelayMs = bestCandidate.second,
+            )
+        ) {
+            worker.post {
+                seamlessUpgradeTo(
+                    candidate = bestCandidate.first,
+                    candidateDelayMs = bestCandidate.second,
+                    netKey = netKey,
+                    dns = dns,
+                    domains = domains,
+                    fragment = fragment,
+                    blockAds = blockAds,
+                    allowLan = allowLan,
+                    hotspotPort = hotspotPort,
+                    token = token,
+                )
+            }
+        } else {
+            // Stay on current server and never switch again unless watchdog detects failure.
+            worker.post {
+                if (token == generation.get()) hasUpgradedThisSession = true
+            }
+        }
+    }
+
+    /**
+     * Performs a ONE-TIME seamless server upgrade while staying in [VpnPhase.Connected].
+     * Uses an atomic Android VpnService TUN handoff (new TUN established before closing old TUN)
+     * so there is no unencrypted leak and no UI disconnect flicker.
+     */
+    private fun seamlessUpgradeTo(
+        candidate: com.solanvpn.app.data.ServerNode,
+        candidateDelayMs: Long,
+        netKey: String,
+        dns: List<String>,
+        domains: List<String>,
+        fragment: String,
+        blockAds: Boolean,
+        allowLan: Boolean,
+        hotspotPort: Int,
+        token: Int,
+    ) {
+        if (token != generation.get() || cancelConnect.get() || machine.phase != VpnPhase.Connected) return
+        if (hasUpgradedThisSession || !currentAutoSelect || candidate.id == currentServerId) return
+        val link = LinkParser.parse(candidate.configUri) ?: return
+        val newConfig = runCatching {
+            XrayConfig.proxy(link, dns, domains, fragment, blockAds, allowLan, hotspotPort, LanAuth.forConfig(this, hotspotPort))
+        }.getOrNull() ?: return
+
+        hasUpgradedThisSession = true
+        val prevConfig = activeConfigJson
+        val core = controller ?: return
+
+        harvestStats()
+        stopCore()
+
+        val nextTun = openTun(activeDns, activeExcluded, activeAllowed)
+        if (nextTun == null || cancelConnect.get() || generation.get() != token) {
+            runCatching { nextTun?.close() }
+            return
+        }
+        val oldTun = synchronized(gate) {
+            val prev = tun
+            tun = nextTun
+            prev
+        }
+        runCatching { oldTun?.close() }
+
+        val started = try {
+            startCore(core, newConfig, nextTun.fd, token, 6_000L)
+        } catch (_: Throwable) {
+            false
+        }
+        if (cancelConnect.get() || generation.get() != token) {
+            stopCore()
+            closeTun()
+            return
+        }
+        if (!started) {
+            // Roll back cleanly to the previous working server so the user stays connected.
+            ServerBlacklistStore.markBad(this, candidate.id)
+            ServerProbeCacheStore.update(this) { it.invalidateServer(netKey, candidate.id, System.currentTimeMillis()) }
+            if (prevConfig.isNotBlank()) {
+                stopCore()
+                val rollbackTun = openTun(activeDns, activeExcluded, activeAllowed)
+                if (rollbackTun != null) {
+                    val badTun = synchronized(gate) {
+                        val prev = tun
+                        tun = rollbackTun
+                        prev
+                    }
+                    runCatching { badTun?.close() }
+                    runCatching { startCore(core, prevConfig, rollbackTun.fd, token, 6_000L) }
+                }
+            }
+            return
+        }
+
+        // Upgrade succeeded! Update state silently while staying Connected.
+        currentServerId = candidate.id
+        title = candidate.name
+        currentServerRealDelayMs = candidateDelayMs
+        activeConfigJson = newConfig
+        message = ""
+        ServerBlacklistStore.markGood(this, candidate.id)
+        LastGoodServerStore.write(this, candidate.id)
+        ServerProbeCacheStore.update(this) {
+            it.recordLastGood(netKey, candidate.id, ProtocolSignature.of(candidate), candidateDelayMs, System.currentTimeMillis())
+        }
+        VpnFiles.writeDesired(
+            this,
+            newConfig,
+            "proxy",
+            candidate.name,
+            activeExcluded,
+            activeAllowed,
+            activeDns,
+            serverId = candidate.id,
+            autoSelect = true,
+            countryFilter = currentCountryFilter,
+        )
+        watchdog.reset(SystemClock.elapsedRealtime(), sessionDown)
+        updateNotification(statusText())
+        push()
+    }
+
+    private data class WaveProbeResult(
+        val winners: List<Pair<com.solanvpn.app.data.ServerNode, Long>>,
+    )
+
+    /**
+     * High-concurrency parallel real-delay probe (16 threads).
+     * Returns IMMEDIATELY as soon as the first server proves real data flow (> 0 ms),
+     * while caching all results that finished so far.
+     */
+    private fun probeWaveFirstWinner(
+        candidates: List<com.solanvpn.app.data.ServerNode>,
+        dns: List<String>,
+        fragment: String,
+        netKey: String,
+        token: Int,
+    ): WaveProbeResult {
+        if (candidates.isEmpty()) return WaveProbeResult(emptyList())
+        val winners = ArrayList<Pair<com.solanvpn.app.data.ServerNode, Long>>()
+        val allFinished = ArrayList<Pair<com.solanvpn.app.data.ServerNode, Long>>()
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(
+            candidates.size.coerceAtMost(FastConnectPolicy.FIRST_WAVE_SIZE),
+        )
+        val done = java.util.concurrent.ExecutorCompletionService<Pair<com.solanvpn.app.data.ServerNode, Long>>(exec)
+        try {
+            var submitted = 0
+            for (node in candidates) {
+                val link = LinkParser.parse(node.configUri) ?: continue
+                val probeConfig = runCatching { XrayConfig.probe(link, dns, fragment) }.getOrNull() ?: continue
+                done.submit {
+                    val ms = if (cancelConnect.get() || generation.get() != token) -1L
+                    else CoreBridge.measureOutboundDelay(probeConfig, BestLocationPolicy.PROBE_URLS.first())
+                    node to ms
+                }
+                submitted += 1
+            }
+            val deadline = SystemClock.elapsedRealtime() + FastConnectPolicy.FIRST_WAVE_TIMEOUT_MS
+            var received = 0
+            while (received < submitted) {
+                if (cancelConnect.get() || generation.get() != token) break
+                val left = deadline - SystemClock.elapsedRealtime()
+                if (left <= 0L) break
+                val fut = done.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+                received += 1
+                val pair = try {
+                    fut.get()
+                } catch (_: Throwable) {
+                    continue
+                }
+                allFinished.add(pair)
+                if (pair.second > 0L) {
+                    winners.add(pair)
+                    // Drain any other already-completed futures without waiting, then return immediately!
+                    while (received < submitted) {
+                        val ready = done.poll() ?: break
+                        received += 1
+                        val extra = runCatching { ready.get() }.getOrNull() ?: continue
+                        allFinished.add(extra)
+                        if (extra.second > 0L) winners.add(extra)
+                    }
+                    break
+                }
+            }
+        } finally {
+            exec.shutdownNow()
+        }
+        if (allFinished.isNotEmpty()) {
+            val nowMs = System.currentTimeMillis()
+            ServerProbeCacheStore.update(this, nowMs) { c ->
+                for ((node, ms) in allFinished) {
+                    c.recordRealResult(netKey, node.id, ProtocolSignature.of(node), ms, nowMs)
+                }
+            }
+        }
+        winners.sortBy { it.second }
+        return WaveProbeResult(winners)
+    }
+
+    private fun scheduleManualVerify(core: CoreController, sanctionedOnly: Boolean, token: Int) {
+        val thread = Thread({
+            try {
+                Thread.sleep(1200L)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (cancelConnect.get() || generation.get() != token) return@Thread
+            val delay = verifyTunnelDataDelay(core, sanctionedOnly, token)
+            if (cancelConnect.get() || generation.get() != token) return@Thread
+            val ok = delay > 0L
             if (ok && mode == "proxy" && currentServerId > 0L) {
-                // A manually chosen server that really passed data is also a good
-                // first try for the next best-location connect.
                 LastGoodServerStore.write(this, currentServerId)
+                val netKey = NetworkFingerprint.current(this)
+                val node = com.solanvpn.app.data.CacheStore(this).load()?.servers?.firstOrNull { it.id == currentServerId }
+                val sig = if (node != null) ProtocolSignature.of(node) else ""
+                ServerProbeCacheStore.update(this) {
+                    it.recordLastGood(netKey, currentServerId, sig, if (delay > 1L) delay else 150L, System.currentTimeMillis())
+                }
             }
             if (!ok) {
                 worker.post {
-                    if (token == generation.get() && machine.phase == VpnPhase.Connected && sessionDown == 0L) {
+                    if (token != generation.get() || machine.phase != VpnPhase.Connected || sessionDown > 0L) return@post
+                    // If the user picked a country (instant manual country connect) and that config
+                    // failed to pass data, automatically fall back to the next server in that country.
+                    if (currentCountryFilter.isNotBlank() && mode == "proxy") {
+                        if (currentServerId > 0L) {
+                            ServerBlacklistStore.markBad(this@SolanVpnService, currentServerId)
+                            val netKey = NetworkFingerprint.current(this@SolanVpnService)
+                            ServerProbeCacheStore.update(this@SolanVpnService) {
+                                it.invalidateServer(netKey, currentServerId, System.currentTimeMillis())
+                            }
+                        }
+                        message = BestLocationPolicy.MSG_NEXT_SERVER
+                        push()
+                        val saved = VpnFiles.desired(this@SolanVpnService) ?: return@post
+                        val nextBundle = bundleOf(saved).apply {
+                            putBoolean(EXTRA_REPLACE, true)
+                            putBoolean(EXTRA_AUTO_SELECT, true)
+                            putString(EXTRA_COUNTRY_FILTER, currentCountryFilter)
+                        }
+                        connect(nextBundle)
+                    } else {
                         message = BestLocationPolicy.MSG_MANUAL_NO_DATA
                         push()
                     }
@@ -524,22 +1048,25 @@ class SolanVpnService : VpnService() {
 
     /**
      * Verifies real internet data flows through the active Xray tunnel.
-     * Primary: core.measureDelay() (works even in sanctionedOnly mode).
-     * Fallback: HTTP 204 GET through local Xray HTTP proxy (when not sanctionedOnly).
+     * Returns positive delay in ms on success (or 1L for HTTP proxy fallback), or -1L on failure.
      */
-    private fun verifyTunnelData(core: CoreController, sanctionedOnly: Boolean, token: Int): Boolean {
-        if (cancelConnect.get() || generation.get() != token) return false
+    private fun verifyTunnelDataDelay(core: CoreController, sanctionedOnly: Boolean, token: Int): Long {
+        if (cancelConnect.get() || generation.get() != token) return -1L
         val timeoutMs = BestLocationPolicy.TUNNEL_VERIFY_TIMEOUT_MS
         for (url in BestLocationPolicy.PROBE_URLS) {
-            if (cancelConnect.get() || generation.get() != token) return false
+            if (cancelConnect.get() || generation.get() != token) return -1L
             val delay = measureCoreDelayWithTimeout(core, url, timeoutMs, token)
-            if (delay > 0L) return true
+            if (delay > 0L) return delay
         }
         if (!sanctionedOnly && !cancelConnect.get() && generation.get() == token) {
-            if (httpProxyVerify(XrayConfig.HTTP_PORT, "www.gstatic.com", "/generate_204", 2500)) return true
-            if (httpProxyVerify(XrayConfig.HTTP_PORT, "cp.cloudflare.com", "/", 2500)) return true
+            if (httpProxyVerify(XrayConfig.HTTP_PORT, "www.gstatic.com", "/generate_204", 2500)) return 1L
+            if (httpProxyVerify(XrayConfig.HTTP_PORT, "cp.cloudflare.com", "/", 2500)) return 1L
         }
-        return false
+        return -1L
+    }
+
+    private fun verifyTunnelData(core: CoreController, sanctionedOnly: Boolean, token: Int): Boolean {
+        return verifyTunnelDataDelay(core, sanctionedOnly, token) > 0L
     }
 
     private fun measureCoreDelayWithTimeout(core: CoreController, url: String, timeoutMs: Long, token: Int): Long {
@@ -588,94 +1115,49 @@ class SolanVpnService : VpnService() {
         }
     }
 
+    /**
+     * High-concurrency TCP sweep (48 threads, 900 ms per socket, 1.5 s hard deadline,
+     * early stop once 32 responsive hosts are found).
+     */
     private fun tcpPingAll(servers: List<com.solanvpn.app.data.ServerNode>, token: Int): Map<Long, Int> {
+        if (servers.isEmpty()) return emptyMap()
         val results = java.util.concurrent.ConcurrentHashMap<Long, Int>()
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(8.coerceAtMost(servers.size.coerceAtLeast(1)))
+        val hits = AtomicInteger(0)
+        val stopEarly = AtomicBoolean(false)
+        val threads = FastConnectPolicy.TCP_SWEEP_CONCURRENCY.coerceAtMost(servers.size.coerceAtLeast(1))
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        val done = java.util.concurrent.ExecutorCompletionService<Unit>(pool)
         try {
-            val futures = servers.map { node ->
-                pool.submit {
-                    if (cancelConnect.get() || generation.get() != token) return@submit
-                    val ms = tcpPing(node.host, if (node.port > 0) node.port else 443)
-                    results[node.id] = if (ms in 0 until 9999) ms else -1
+            for (node in servers) {
+                done.submit {
+                    if (cancelConnect.get() || generation.get() != token || stopEarly.get()) return@submit
+                    val ms = tcpPing(node.host, if (node.port > 0) node.port else 443, FastConnectPolicy.TCP_SWEEP_TIMEOUT_MS)
+                    val clean = if (ms in 0 until 9999) ms else -1
+                    results[node.id] = clean
+                    if (clean >= 0 && hits.incrementAndGet() >= FastConnectPolicy.TCP_SWEEP_ENOUGH_HITS) {
+                        stopEarly.set(true)
+                    }
                 }
             }
-            val deadline = SystemClock.elapsedRealtime() + 3_500L
-            for (f in futures) {
-                if (cancelConnect.get() || generation.get() != token) break
-                val left = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
-                try {
-                    f.get(left, java.util.concurrent.TimeUnit.MILLISECONDS)
-                } catch (_: Throwable) {
-                    f.cancel(true)
-                }
+            val deadline = SystemClock.elapsedRealtime() + FastConnectPolicy.TCP_SWEEP_DEADLINE_MS
+            var finished = 0
+            while (finished < servers.size) {
+                if (cancelConnect.get() || generation.get() != token || stopEarly.get()) break
+                val left = deadline - SystemClock.elapsedRealtime()
+                if (left <= 0L) break
+                val f = done.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+                finished += 1
+                runCatching { f.get() }
             }
         } finally {
+            stopEarly.set(true)
             pool.shutdownNow()
         }
         return results
     }
 
-    /** Replaces the not-yet-tried auto-select candidates with a fresh TCP ping + parallel real-delay probe (early stop). */
-    private fun refreshAutoAlternatives(
-        candidates: ArrayList<com.solanvpn.app.data.ServerNode>,
-        fromIndex: Int,
-        pool: List<com.solanvpn.app.data.ServerNode>,
-        failedId: Long,
-        dns: List<String>,
-        fragment: String,
-        token: Int,
-    ) {
-        message = BestLocationPolicy.MSG_TESTING
-        promote(message)
-        push()
-        val tcpPings = tcpPingAll(pool, token)
-        if (cancelConnect.get() || generation.get() != token) return
-        val blacklisted = ServerBlacklistStore.activeIds(this) + failedId
-        val probeCandidates = BestLocationPolicy.selectProbeCandidates(pool, tcpPings, blacklisted, triedIds = setOf(failedId))
-        val realDelays = measureRealDelays(probeCandidates, dns, fragment, token)
-        if (cancelConnect.get() || generation.get() != token) return
-        val ranked = BestLocationPolicy.rankCandidates(
-            probeCandidates = probeCandidates,
-            realDelays = realDelays,
-            allServers = pool,
-            tcpPings = tcpPings,
-            blacklistedIds = blacklisted,
-            maxAttempts = BestLocationPolicy.MAX_AUTO_ATTEMPTS,
-        )
-        while (candidates.size > fromIndex) candidates.removeAt(candidates.size - 1)
-        for (node in ranked) {
-            if (candidates.size >= BestLocationPolicy.MAX_AUTO_ATTEMPTS) break
-            if (node.id != failedId && candidates.none { it.id == node.id }) candidates.add(node)
-        }
-    }
-
-    private fun probeOne(
-        node: com.solanvpn.app.data.ServerNode,
-        dns: List<String>,
-        fragment: String,
-        timeoutMs: Long,
-        token: Int,
-    ): Long {
-        val link = LinkParser.parse(node.configUri) ?: return -1L
-        val probeConfig = runCatching { XrayConfig.probe(link, dns, fragment) }.getOrNull() ?: return -1L
-        val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
-        return try {
-            val future = exec.submit<Long> { CoreBridge.measureOutboundDelay(probeConfig, BestLocationPolicy.PROBE_URLS.first()) }
-            try {
-                future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-            } catch (_: Throwable) {
-                future.cancel(true)
-                -1L
-            }
-        } finally {
-            exec.shutdownNow()
-        }
-    }
-
     /**
-     * Probes candidates in parallel and stops early: as soon as one succeeds, it waits at
-     * most ~1 s more for better results (or not at all if that first success is < 300 ms),
-     * instead of waiting for every probe to finish or time out.
+     * Probes candidates in parallel and stops early (retained for failover compatibility).
      */
     private fun measureRealDelays(
         candidates: List<com.solanvpn.app.data.ServerNode>,
@@ -685,7 +1167,7 @@ class SolanVpnService : VpnService() {
     ): Map<Long, Long> {
         if (candidates.isEmpty()) return emptyMap()
         val results = HashMap<Long, Long>()
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(candidates.size.coerceAtMost(6))
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(candidates.size.coerceAtMost(12))
         val done = java.util.concurrent.ExecutorCompletionService<Pair<Long, Long>>(pool)
         try {
             var submitted = 0
@@ -1115,13 +1597,13 @@ class SolanVpnService : VpnService() {
         }
     }
 
-    private fun tcpPing(host: String, port: Int): Int {
+    private fun tcpPing(host: String, port: Int, timeoutMs: Int = 1500): Int {
         val started = SystemClock.elapsedRealtime()
         return try {
             java.net.Socket().use { socket ->
                 // Keep the probe outside the tunnel even if per-app rules change.
                 runCatching { protect(socket) }
-                socket.connect(java.net.InetSocketAddress(host, port), 1500)
+                socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
             }
             (SystemClock.elapsedRealtime() - started).toInt()
         } catch (_: Throwable) {

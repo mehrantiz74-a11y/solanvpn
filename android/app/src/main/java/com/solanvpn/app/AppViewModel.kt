@@ -949,23 +949,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(error = "سایتی برای حالت فقط سایت‌های تحریمی در پنل ثبت نشده است") }
                 return@launch
             }
-            val initial = bestRespondingServer(group, current.pings) ?: group.first()
+            val app = getApplication<Application>()
+            val nowMs = System.currentTimeMillis()
+            val netKey = com.solanvpn.app.vpn.NetworkFingerprint.current(app)
+            val probeCache = com.solanvpn.app.vpn.ServerProbeCacheStore.load(app, nowMs)
+            val blacklisted = com.solanvpn.app.vpn.ServerBlacklistStore.activeIds(app, nowMs)
+            val instantNode = com.solanvpn.app.vpn.FastConnectPolicy.pickInstantManualServer(
+                group = group,
+                uiPings = current.pings,
+                cache = probeCache,
+                networkKey = netKey,
+                blacklistedIds = blacklisted,
+                nowMs = nowMs,
+            )
+            val initial = instantNode ?: bestRespondingServer(group, current.pings) ?: group.first()
             val link = LinkParser.parse(initial.configUri)
             val dns = selectedDnsServers(current)
             val domains = if (current.sanctionedOnly) current.sites.map { it.domain }.filter { it.isNotBlank() } else emptyList()
             val config = if (link != null) {
-                XrayConfig.proxy(link, dns, domains, current.fragment, current.blockAds, current.lanShareOn(), current.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(getApplication(), current.hotspotPort))
+                XrayConfig.proxy(link, dns, domains, current.fragment, current.blockAds, current.lanShareOn(), current.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(app, current.hotspotPort))
             } else {
                 ""
             }
+            // When the user already ran ping test (or we have a fresh cached result for this country),
+            // connect INSTANTLY without re-probing. Background verify still falls back if data stalls.
+            val useInstant = instantNode != null && config.isNotBlank()
             val shouldReplace = tunnelLive()
             if (shouldReplace) closeSessionForReload()
             sessionKind = "proxy"
             sessionTitle = initial.name
             sessionCountry = initial.countryCode
             sessionStarted = System.currentTimeMillis()
-            lastConnectWasAuto = true
+            lastConnectWasAuto = !useInstant
             prefs.update {
+                it[PrefsStore.Keys.selectedServer] = initial.id
                 it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
                 it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
             }
@@ -978,13 +995,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 dns = dns,
                 replace = shouldReplace,
                 serverId = initial.id,
-                autoSelect = true,
+                autoSelect = !useInstant,
                 countryFilter = normalized,
             )
-            WidgetController.refreshAll(getApplication())
+            WidgetController.refreshAll(app)
             _state.update {
                 it.selectDestinationTab(0).copy(
-                    info = com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
+                    selectedServerId = initial.id,
+                    info = if (useInstant) null else com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
                     error = null,
                 )
             }
@@ -1186,15 +1204,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(testing = true, pingDone = 0, pingTotal = servers.size, error = null) }
         val measured = java.util.concurrent.ConcurrentHashMap<Long, Int>()
         val done = AtomicInteger(0)
+        val lastUiFlush = java.util.concurrent.atomic.AtomicLong(0L)
         pinger.pingAll(servers.map { PingTarget(it.id, it.host, if (it.port > 0) it.port else 443) }) { id, result ->
             measured[id] = result.ms
             val finished = done.incrementAndGet()
-            _state.update { state ->
-                state.copy(pings = state.pings + (id to result.ms), pingDone = finished)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val prev = lastUiFlush.get()
+            if (finished == servers.size || (now - prev >= 100L && lastUiFlush.compareAndSet(prev, now))) {
+                val snapshot = HashMap(measured)
+                _state.update { state ->
+                    state.copy(pings = state.pings + snapshot, pingDone = finished)
+                }
             }
         }
-        _state.update { it.copy(testing = false, pingDone = servers.size, pingTotal = servers.size) }
-        return measured
+        val finalSnapshot = HashMap(measured)
+        _state.update { state ->
+            state.copy(testing = false, pings = state.pings + finalSnapshot, pingDone = servers.size, pingTotal = servers.size)
+        }
+        withContext(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val netKey = com.solanvpn.app.vpn.NetworkFingerprint.current(app)
+            com.solanvpn.app.vpn.ServerProbeCacheStore.update(app) { cache ->
+                cache.recordTcpPings(netKey, finalSnapshot, System.currentTimeMillis())
+            }
+        }
+        return finalSnapshot
     }
 
     private fun closeSessionForReload() {
