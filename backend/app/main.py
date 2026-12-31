@@ -84,6 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request=request,
             name="admin.html",
             context={"brand": settings.brand_name, "version": settings.api_version, "apk": apk_info()},
+            headers={"Cache-Control": "no-store"},
         )
 
     return app

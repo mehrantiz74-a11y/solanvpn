@@ -190,6 +190,7 @@
         </form>
         <form class="card" id="import-url" style="margin-top:12px;">
           <label>آدرس اشتراک</label><input name="url" placeholder="https://panel.example/sub/..." />
+          <p class="muted" style="margin:6px 0 0">اگر خالی بگذارید و دکمه را بزنید، همه اشتراک‌های ذخیره‌شده دوباره دریافت و همگام می‌شوند.</p>
           <div class="row"><button class="primary">دریافت و همگام‌سازی</button></div>
         </form>
         <form class="card" id="import-text" style="margin-top:12px;">
@@ -297,16 +298,96 @@
     function msg(data) {
       if (!data) return "خطا";
       if (typeof data.detail === "string") return data.detail;
+      if (Array.isArray(data.detail) && data.detail.length) return "اطلاعات واردشده کامل یا درست نیست";
       return "خطا";
     }
+    let toastTimer = 0;
+    function toast(text, ok) {
+      let box = document.getElementById("solan-toast");
+      if (!box) {
+        box = document.createElement("div");
+        box.id = "solan-toast";
+        box.setAttribute("role", "status");
+        box.style.cssText = "position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:9999;padding:10px 18px;border-radius:12px;color:#fff;font-family:inherit;font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:90vw;text-align:center;display:none";
+        document.body.appendChild(box);
+      }
+      box.textContent = text;
+      box.style.background = ok ? "#1f7a4d" : "#8a2b3a";
+      box.style.display = "block";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { box.style.display = "none"; }, ok ? 3500 : 6000);
+    }
+    // Button that started the current action, so it can show «در حال انجام…» immediately.
+    let pendingButton = null;
+    let pendingButtonAt = 0;
+    document.addEventListener("click", (e) => {
+      const b = e.target && e.target.closest ? e.target.closest("button") : null;
+      if (b) { pendingButton = b; pendingButtonAt = Date.now(); }
+    }, true);
+    document.addEventListener("submit", (e) => {
+      const b = e.submitter || (e.target && e.target.querySelector ? e.target.querySelector('button[type="submit"], button:not([type])') : null);
+      if (b) { pendingButton = b; pendingButtonAt = Date.now(); }
+    }, true);
+    function beginBusy(btn, label) {
+      if (!btn || !btn.isConnected) return null;
+      const state = btn._busy || { count: 0, text: btn.textContent, disabled: btn.disabled };
+      state.count += 1;
+      btn._busy = state;
+      btn.disabled = true;
+      btn.textContent = label || "در حال انجام…";
+      return btn;
+    }
+    function endBusy(btn) {
+      if (!btn || !btn._busy) return;
+      btn._busy.count -= 1;
+      if (btn._busy.count <= 0) {
+        btn.disabled = btn._busy.disabled;
+        btn.textContent = btn._busy.text;
+        btn._busy = null;
+      }
+    }
+    const ACTION_LABELS = {
+      "/servers/import-url": "در حال دریافت…",
+      "/sync": "در حال همگام‌سازی…",
+      "/servers/import-text": "در حال ورود لینک‌ها…",
+    };
+    function busyLabel(path) {
+      for (const key of Object.keys(ACTION_LABELS)) if (path.includes(key)) return ACTION_LABELS[key];
+      return "در حال انجام…";
+    }
+    function successText(path, data) {
+      if (path.includes("/servers/import-url") || path.endsWith("/sync")) {
+        const imported = Number(data && data.imported || 0), updated = Number(data && data.updated || 0), skipped = Number(data && data.skipped || 0);
+        let text = "همگام‌سازی انجام شد: " + imported + " سرور جدید، " + updated + " به‌روزرسانی";
+        if (skipped) text += "، " + skipped + " رد شد";
+        if (data && data.failed) text += " (" + data.failed + " اشتراک دریافت نشد)";
+        return text;
+      }
+      if (path.includes("/servers/import-text")) {
+        return "ورود لینک‌ها انجام شد: " + Number(data && data.imported || 0) + " سرور جدید، " + Number(data && data.updated || 0) + " به‌روزرسانی";
+      }
+      return "انجام شد";
+    }
     async function api(path, options = {}) {
+      const method = String(options.method || "GET").toUpperCase();
+      const mutation = method !== "GET" && path !== "/api/v1/admin/login";
+      let btn = null;
+      if (mutation && pendingButton && Date.now() - pendingButtonAt < 1500) btn = beginBusy(pendingButton, busyLabel(path));
       const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
       if (token) headers.Authorization = "Bearer " + token;
-      const res = await fetch(path, { ...options, headers });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 401 && path !== "/api/v1/admin/login") { logout(); throw new Error("نشست تمام شد"); }
-      if (!res.ok) throw new Error(msg(data));
-      return data;
+      try {
+        const res = await fetch(path, { ...options, headers });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 && path !== "/api/v1/admin/login") { logout(); throw new Error("نشست تمام شد"); }
+        if (!res.ok) throw new Error(msg(data));
+        if (mutation && !options.silent) toast(successText(path, data), true);
+        return data;
+      } catch (err) {
+        if (mutation) toast(err && err.message ? err.message : "خطا در ارتباط با سرور", false);
+        throw err;
+      } finally {
+        endBusy(btn);
+      }
     }
     function logout() {
       token = "";
@@ -894,8 +975,9 @@
       const data = formJson(e.target);
       data.expiry_days = Number(data.expiry_days || 30);
       data.max_devices = Number(data.max_devices || 1);
-      data.unlimited = !data.traffic_limit_gb;
-      if (!data.unlimited) data.traffic_limit_gb = Number(data.traffic_limit_gb);
+      data.unlimited = !String(data.traffic_limit_gb || "").trim();
+      // Empty means unlimited: send null, not "", which the API rejects.
+      data.traffic_limit_gb = data.unlimited ? null : Number(data.traffic_limit_gb);
       await api("/api/v1/admin/users", { method: "POST", body: JSON.stringify(data) });
       e.target.reset();
       showUsers();
@@ -924,8 +1006,16 @@
     };
     $("import-url").onsubmit = async (e) => {
       e.preventDefault();
-      try { await api("/api/v1/admin/servers/import-url", { method: "POST", body: JSON.stringify(formJson(e.target)) }); showServers(); }
-      catch (err) { $("server-err").textContent = err.message; }
+      $("server-err").textContent = "";
+      const data = formJson(e.target);
+      data.url = String(data.url || "").trim();
+      try {
+        const result = await api("/api/v1/admin/servers/import-url", { method: "POST", body: JSON.stringify(data) });
+        if (data.url) e.target.reset();
+        $("server-err").textContent = "";
+        await showServers();
+        void result;
+      } catch (err) { $("server-err").textContent = err.message; }
     };
     $("import-text").onsubmit = async (e) => {
       e.preventDefault();

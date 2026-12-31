@@ -162,7 +162,8 @@ class ImportTextIn(BaseModel):
 
 
 class ImportUrlIn(BaseModel):
-    url: str = Field(min_length=8, max_length=2000)
+    # Empty is allowed: the panel then re-syncs the subscriptions already saved.
+    url: str = Field(default="", max_length=2000)
     name: str = ""
 
 

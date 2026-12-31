@@ -532,23 +532,100 @@ async def import_text(
     return await apply_text(session, body.text)
 
 
+def normalize_subscription_url(raw: str) -> str:
+    """Trim spaces (including Persian/zero-width ones) and add https:// when the scheme is missing."""
+    url = (raw or "").strip().strip("‎‏‪‫‬⁦⁧⁨⁩﻿").strip()
+    if url and "://" not in url and not url.lower().startswith(("vless:", "vmess:", "trojan:", "ss:")):
+        url = "https://" + url.lstrip("/")
+    return url
+
+
+async def _sync_source(session: AsyncSession, source: SubscriptionSource) -> dict:
+    text = await fetch_text(source.url)
+    result = await apply_text(session, text, source.id)
+    touch_source(source)
+    return result
+
+
+async def _saved_subscription_like(session: AsyncSession, url: str) -> SubscriptionSource | None:
+    from urllib.parse import urlsplit
+
+    try:
+        want = urlsplit(url if "://" in url else "https://" + url)
+    except ValueError:
+        return None
+    host = (want.hostname or "").lower()
+    path = (want.path or "").rstrip("/")
+    if not host or not path:
+        return None
+    rows = (await session.scalars(select(SubscriptionSource).order_by(SubscriptionSource.id))).all()
+    for row in rows:
+        have = urlsplit(row.url)
+        if (have.hostname or "").lower() == host and (have.path or "").rstrip("/") == path:
+            return row
+    return None
+
+
 @router.post("/servers/import-url")
 async def import_url(
     body: ImportUrlIn,
     _: AdminUser = Depends(current_admin),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
+    url = normalize_subscription_url(body.url)
+    if not url:
+        # No URL typed: refresh every saved subscription instead of failing.
+        sources = (await session.scalars(select(SubscriptionSource).order_by(SubscriptionSource.id))).all()
+        if not sources:
+            raise HTTPException(status_code=400, detail="آدرس اشتراک را وارد کنید")
+        total = {"imported": 0, "updated": 0, "skipped": 0, "parsed": 0}
+        failed = 0
+        for source in sources:
+            try:
+                result = await _sync_source(session, source)
+            except Exception as exc:
+                failed += 1
+                touch_source(source, exc.__class__.__name__)
+                continue
+            for key in total:
+                total[key] += int(result.get(key) or 0)
+        if failed == len(sources):
+            raise HTTPException(status_code=400, detail="همگام‌سازی اشتراک ناموفق بود")
+        total["subscriptions"] = len(sources)
+        total["failed"] = failed
+        total["resynced"] = True
+        return total
+    # Config links pasted into the URL box: import them as text instead of failing.
+    if any(marker in url.lower() for marker in ("vless://", "vmess://", "trojan://", "ss://")):
+        result = await apply_text(session, url)
+        if not result.get("parsed"):
+            raise HTTPException(status_code=400, detail="هیچ لینک کانفیگ معتبری پیدا نشد")
+        return result
     try:
-        assert_public_http_url(body.url)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="آدرس اشتراک مجاز نیست") from exc
-    try:
-        text = await fetch_text(body.url)
+        assert_public_http_url(url)
+        text = await fetch_text(url)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail="دریافت اشتراک ناموفق بود") from exc
-    source = SubscriptionSource(name=(body.name or body.url)[:160], url=body.url, created_at=utcnow())
-    session.add(source)
-    await session.flush()
+        # A saved subscription on the same host and path (port or scheme mistyped) is used instead.
+        saved = await _saved_subscription_like(session, url)
+        if saved is None:
+            raise HTTPException(
+                status_code=400,
+                detail="دریافت اشتراک ناموفق بود؛ آدرس را بررسی کنید یا کادر را خالی بگذارید تا اشتراک‌های ذخیره‌شده همگام شوند",
+            ) from exc
+        try:
+            text = await fetch_text(saved.url)
+        except Exception as exc2:
+            raise HTTPException(status_code=400, detail="دریافت اشتراک ناموفق بود؛ آدرس را بررسی کنید") from exc2
+        url = saved.url
+    # Same URL already saved: refresh that subscription instead of adding a duplicate.
+    source = await session.scalar(select(SubscriptionSource).where(SubscriptionSource.url == url).order_by(SubscriptionSource.id))
+    if source is None:
+        # Same host and path with another scheme/port is the same subscription, not a new one.
+        source = await _saved_subscription_like(session, url)
+    if source is None:
+        source = SubscriptionSource(name=(body.name or url)[:160], url=url, created_at=utcnow())
+        session.add(source)
+        await session.flush()
     result = await apply_text(session, text, source.id)
     touch_source(source)
     result["subscription_id"] = source.id
