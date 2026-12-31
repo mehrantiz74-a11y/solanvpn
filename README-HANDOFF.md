@@ -1,9 +1,9 @@
-# SolanVPN handoff — v2.0.10
+# SolanVPN handoff — v2.0.12
 
 This bundle is the ready-to-build SolanVPN project. It contains source only. It does **not** contain passwords, `.env`, databases, the release keystore, or `keystore.properties`.
 
 Package: `com.solanvpn.app`  
-Version: `2.0.10` (`versionCode` 12)  
+Version: `2.0.12` (`versionCode` 14)  
 Default API: `https://solan.mehransrv.ir`
 
 The release app uses HTTPS only. Cleartext HTTP is disabled, including the old address `http://185.252.151.77`.
@@ -53,7 +53,7 @@ apksigner verify --verbose android/app/build/outputs/apk/arm64/release/app-arm64
 aapt2 dump badging android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
 ```
 
-Expect `com.solanvpn.app`, `versionName='2.0.10'`, `versionCode='12'`, no `debuggable`, and native lib `arm64-v8a`.
+Expect `com.solanvpn.app`, `versionName='2.0.12'`, `versionCode='14'`, no `debuggable`, and native lib `arm64-v8a`.
 
 Unit tests:
 
@@ -88,7 +88,7 @@ Production layout used by this project:
 | Environment file | `/opt/solanvpn/backend/.env` (secrets stay on the server only) |
 | systemd service | `solanvpn` |
 | Reverse proxy | `nginx` |
-| Published APK | `/var/www/solanvpn-dl/SolanVPN-arm64.apk` |
+| Published APK | `/var/www/solanvpn-dl/SolanVPN-universal.apk` |
 | API base used by the app | `https://solan.mehransrv.ir` |
 
 Fresh Ubuntu install from the backend tree:
@@ -103,7 +103,7 @@ Publish a verified APK:
 
 ```bash
 sudo mkdir -p /var/www/solanvpn-dl
-sudo cp SolanVPN-arm64.apk /var/www/solanvpn-dl/SolanVPN-arm64.apk
+sudo cp SolanVPN-universal.apk /var/www/solanvpn-dl/SolanVPN-universal.apk
 ```
 
 Point the app at the server with API base `https://solan.mehransrv.ir`. The URL is also editable in the app under Settings → عمومی.

@@ -460,8 +460,8 @@ print_summary() {
   else
     printf 'رمز مدیر و پایگاه داده قبلی حفظ شد. رمز در این پیام تکرار نمی‌شود.\n'
   fi
-  printf 'دانلود برنامه: %s/download/SolanVPN-arm64.apk\n' "${base}"
-  printf 'اگر فایل APK هنوز آنجا نیست، آن را در %s/SolanVPN-arm64.apk بگذارید.\n' "${DOWNLOAD_DIR}"
+  printf 'دانلود برنامه: %s/download/SolanVPN-universal.apk\n' "${base}"
+  printf 'اگر فایل APK هنوز آنجا نیست، آن را در %s/SolanVPN-universal.apk بگذارید.\n' "${DOWNLOAD_DIR}"
   printf 'وضعیت سرویس: systemctl status solanvpn\n'
   printf 'راه‌اندازی دوباره: systemctl restart solanvpn\n'
   printf 'گزارش سرویس: journalctl -u solanvpn -e\n'

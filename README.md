@@ -19,7 +19,7 @@ sudo bash install.sh
 
 نصب‌کننده نام کاربری مدیر را می‌پرسد. پیش‌فرض `Mehran` است. اگر رمز را خالی بگذارید، یک رمز قوی ساخته می‌شود و فقط یک بار در پایان نشان داده می‌شود.
 
-نسخهٔ فعلی برنامه اندروید `2.0.10` با `versionCode` برابر `12` است. برنامه به `https://solan.mehransrv.ir` وصل می‌شود و ترافیک HTTP ساده را قبول نمی‌کند.
+نسخهٔ فعلی برنامه اندروید `2.0.12` با `versionCode` برابر `14` است. برنامه به `https://solan.mehransrv.ir` وصل می‌شود و ترافیک HTTP ساده را قبول نمی‌کند.
 
 بعد از نصب، پنل اینجاست:
 
@@ -27,11 +27,11 @@ sudo bash install.sh
 
 فایل برنامه را در این مسیر بگذارید تا از سرور دانلود شود:
 
-`/var/www/solanvpn-dl/SolanVPN-arm64.apk`
+`/var/www/solanvpn-dl/SolanVPN-universal.apk`
 
 آدرس دانلود:
 
-`https://solan.mehransrv.ir/download/SolanVPN-arm64.apk`
+`https://solan.mehransrv.ir/download/SolanVPN-universal.apk`
 
 برای نصب بدون پرسش می‌توانید این متغیرها را بگذارید: `SOLAN_ADMIN_USER`، `SOLAN_ADMIN_PASS`، `SOLAN_PORT`، `SOLAN_REPO_URL`، `SOLAN_DIR`.
 
@@ -53,12 +53,12 @@ sudo bash install.sh
 
 ```bash
 cd android
-./gradlew :app:assembleArm64Release
+./gradlew :app:assembleUniversalRelease
 ```
 
 خروجی:
 
-`android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
+`android/app/build/outputs/apk/universal/release/app-universal-release.apk`
 
 برای آپدیت روی گوشی، همیشه همان کلید امضای قبلی را نگه دارید. اگر کلید عوض شود، اندروید آپدیت را نصب نمی‌کند.
 

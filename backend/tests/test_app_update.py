@@ -8,8 +8,8 @@ def test_app_update_returns_default_when_file_missing(client, tmp_path, monkeypa
     res = client.get("/api/app-update")
     assert res.status_code == 200
     body = res.json()
-    assert body["version_code"] == 12
-    assert body["version_name"] == "2.0.10"
+    assert body["version_code"] == 14
+    assert body["version_name"] == "2.0.12"
     assert body["download_url"] == "https://solan.mehransrv.ir/download/SolanVPN-universal.apk"
     assert isinstance(body["changelog_fa"], str)
     assert body["force"] is False
