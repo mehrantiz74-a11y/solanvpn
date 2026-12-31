@@ -482,7 +482,7 @@ private fun VpnTab(state: UiState, actions: ShellActions) {
         Row(Modifier.fillMaxWidth().height(112.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             VpnQuickCard(L10n.tr("پشتیبانی"), Icons.Outlined.SupportAgent, listOf(Color(0xFF2AA7FF), Color(0xFF6AD0FF)), Modifier.weight(1f)) { actions.onPage("support") }
             VpnQuickCard(L10n.tr("هات‌اسپات"), Icons.Outlined.WifiTethering, listOf(Color(0xFF0F9F8A), Color(0xFF5BE0C8)), Modifier.weight(1f)) { actions.onPage("hotspot") }
-            VpnQuickCard(L10n.tr("اعلان‌ها"), Icons.Outlined.Notifications, listOf(Color(0xFFFF8A3D), Color(0xFFFFC46A)), Modifier.weight(1f)) { actions.onPage("news") }
+            VpnQuickCard(L10n.tr("اعلان‌ها"), Icons.Outlined.Notifications, listOf(Color(0xFFFF8A3D), Color(0xFFFFC46A)), Modifier.weight(1f), badge = UnreadBadge.format(state.unread)) { actions.onPage("news") }
         }
         Spacer(Modifier.height(12.dp))
         VpnPlanCard(state, liveExtra) { actions.onTab(3) }
@@ -491,15 +491,33 @@ private fun VpnTab(state: UiState, actions: ShellActions) {
 }
 
 @Composable
-private fun VpnQuickCard(label: String, icon: ImageVector, colors: List<Color>, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.fillMaxSize().glass(18.dp).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        GlossIcon(icon, colors, 42.dp)
-        Spacer(Modifier.height(8.dp))
-        Text(label, color = Solan.text, fontFamily = Vazir, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+private fun VpnQuickCard(label: String, icon: ImageVector, colors: List<Color>, modifier: Modifier, badge: String? = null, onClick: () -> Unit) {
+    Box(modifier.fillMaxSize().glass(18.dp).clickable(onClick = onClick)) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            GlossIcon(icon, colors, 42.dp)
+            Spacer(Modifier.height(8.dp))
+            Text(label, color = Solan.text, fontFamily = Vazir, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
+        if (!badge.isNullOrBlank()) {
+            Text(
+                badge,
+                color = Color.White,
+                fontFamily = Vazir,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFFF3B5C))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
     }
 }
 
@@ -1028,7 +1046,7 @@ private fun deviceSeenLabel(raw: String): String {
 private fun SettingsTab(state: UiState, actions: ShellActions) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "2.0.10" }
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { com.solanvpn.app.BuildConfig.VERSION_NAME }
     }
     val hotspotOn = state.lanShareOn() || state.localHotspotOn
     Column(
@@ -1730,7 +1748,7 @@ private fun AboutPage(actions: ShellActions) {
         Back(actions)
         Text(L10n.tr("درباره"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 22.sp)
         Spacer(Modifier.height(8.dp))
-        Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۱۰"), color = Solan.text, fontFamily = Vazir)
+        Text(SettingsHub.aboutTitle(com.solanvpn.app.BuildConfig.VERSION_NAME), color = Solan.text, fontFamily = Vazir)
         Text(L10n.tr("سازنده: مهران تیزهوش"), color = Solan.muted, fontFamily = Vazir)
     }
 }
@@ -1984,6 +2002,11 @@ private fun FilterPage(state: UiState, actions: ShellActions) {
 @Composable
 private fun NewsPage(state: UiState, actions: ShellActions) {
     val detail = state.news.firstOrNull { it.id == state.newsDetailId }
+    LaunchedEffect(state.news, state.newsDetailId) {
+        if (detail == null && state.news.isNotEmpty() && state.unread > 0) {
+            actions.onNewsSeen()
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Back(actions)
         if (detail != null) {
@@ -2147,7 +2170,7 @@ private fun ReportsPage(state: UiState, actions: ShellActions) {
         Column(Modifier.fillMaxWidth().glass().padding(16.dp).clickable { actions.onPage("about") }) {
             Text(L10n.tr("درباره"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Spacer(Modifier.height(6.dp))
-            Text(L10n.tr("صولان وی‌پی‌ان · نسخهٔ ۲.۰.۱۰"), color = Solan.text, fontFamily = Vazir)
+            Text(SettingsHub.aboutTitle(com.solanvpn.app.BuildConfig.VERSION_NAME), color = Solan.text, fontFamily = Vazir)
             Text(L10n.tr("سازنده: مهران تیزهوش"), color = Solan.muted, fontFamily = Vazir, fontSize = 13.sp)
         }
         Spacer(Modifier.height(16.dp))

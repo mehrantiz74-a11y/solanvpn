@@ -32,6 +32,7 @@ object VpnStatusStore {
             .putExtra("seq", stamped.seq)
             .putExtra("at", stamped.at)
             .putExtra("serverId", stamped.serverId)
+            .putExtra("attemptId", stamped.attemptId)
         context.sendBroadcast(broadcast)
         try {
             com.solanvpn.app.widget.WidgetController.refreshAll(context)

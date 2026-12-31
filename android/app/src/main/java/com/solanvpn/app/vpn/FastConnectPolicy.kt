@@ -465,6 +465,16 @@ object FastConnectPolicy {
     const val FIRST_WAVE_SIZE = 16
     const val SECOND_WAVE_SIZE = 16
     const val FIRST_WAVE_TIMEOUT_MS = 3_500L
+    const val WAVE_SETTLE_WINDOW_MS = 450L
+
+    /**
+     * Ranks wave winners strictly by lowest real-data delay first (id tie-breaker).
+     */
+    fun rankWaveWinners(winners: List<Pair<ServerNode, Long>>): List<Pair<ServerNode, Long>> {
+        return winners
+            .filter { it.second > 0L }
+            .sortedWith(compareBy<Pair<ServerNode, Long>> { it.second }.thenBy { it.first.id })
+    }
     const val TCP_SWEEP_CONCURRENCY = 48
     const val TCP_SWEEP_TIMEOUT_MS = 900
     const val TCP_SWEEP_DEADLINE_MS = 1_500L
@@ -495,14 +505,7 @@ object FastConnectPolicy {
         if (realDelays.isEmpty()) return null
 
         val lastGoodId = cache.lastGoodId(networkKey, nowMs)
-        if (lastGoodId > 0L && lastGoodId !in blacklistedIds && lastGoodId !in triedIds) {
-            val node = byId[lastGoodId]
-            val delay = realDelays[lastGoodId]
-            if (node != null && delay != null && delay > 0L) {
-                return node to delay
-            }
-        }
-
+        // Always pick the lowest real-delay fresh cached server; use lastGoodId only as tie-breaker.
         val best = servers
             .asSequence()
             .filter { it.id !in blacklistedIds && it.id !in triedIds }
@@ -510,7 +513,11 @@ object FastConnectPolicy {
                 val delay = realDelays[node.id]
                 if (delay != null && delay > 0L) node to delay else null
             }
-            .minWithOrNull(compareBy<Pair<ServerNode, Long>> { it.second }.thenBy { it.first.id })
+            .minWithOrNull(
+                compareBy<Pair<ServerNode, Long>> { it.second }
+                    .thenBy { if (it.first.id == lastGoodId) 0 else 1 }
+                    .thenBy { it.first.id },
+            )
         return best
     }
 
@@ -556,9 +563,11 @@ object FastConnectPolicy {
         }
 
         val baseSorted = pool.sortedWith(
-            compareBy<ServerNode> { if (it.id == lastGoodId) 0 else 1 }
-                .thenBy { if ((realDelays[it.id] ?: -1L) > 0L) 0 else 1 }
+            compareBy<ServerNode> { if ((realDelays[it.id] ?: -1L) > 0L) 0 else 1 }
                 .thenBy { realDelays[it.id]?.takeIf { d -> d > 0L } ?: Long.MAX_VALUE }
+                .thenBy { if ((tcpPings[it.id] ?: -1) > 0) 0 else 1 }
+                .thenBy { pingRank(tcpPings[it.id]) }
+                .thenBy { if (it.id == lastGoodId) 0 else 1 }
                 .thenBy {
                     val sig = protoById[it.id].orEmpty()
                     val base = ProtocolSignature.baseProtocol(sig)
@@ -566,20 +575,20 @@ object FastConnectPolicy {
                 }
                 .thenByDescending { cache.protocolScore(networkKey, protoById[it.id].orEmpty(), nowMs) }
                 .thenBy { NearbyCountries.tier(it.countryCode) }
-                .thenBy { pingRank(tcpPings[it.id]) }
                 .thenBy { it.id },
         )
 
         if (baseSorted.size <= limit) return baseSorted
 
-        // Diversify across protocol signatures & countries while preserving top cached winners.
+        // Diversify across protocol signatures & countries while preserving lowest-ping measured candidates.
         val selected = ArrayList<ServerNode>(limit)
         val pickedIds = HashSet<Long>(limit)
 
-        // First take up to 4 cached real-verified winners directly.
+        // First take up to 4 cached real-verified or lowest measured-ping servers directly.
         for (node in baseSorted) {
             if (selected.size >= minOf(4, limit)) break
-            if ((realDelays[node.id] ?: -1L) > 0L && pickedIds.add(node.id)) {
+            val hasMeasured = (realDelays[node.id] ?: -1L) > 0L || (tcpPings[node.id] ?: -1) > 0
+            if (hasMeasured && pickedIds.add(node.id)) {
                 selected.add(node)
             }
         }

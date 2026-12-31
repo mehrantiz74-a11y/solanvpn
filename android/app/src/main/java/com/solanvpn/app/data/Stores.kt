@@ -386,6 +386,7 @@ object VpnFiles {
         serverId: Long = 0L,
         autoSelect: Boolean = false,
         countryFilter: String = "",
+        attemptId: Long = 0L,
     ) {
         val json = JSONObject()
             .put("config", config)
@@ -397,6 +398,7 @@ object VpnFiles {
             .put("serverId", serverId)
             .put("autoSelect", autoSelect)
             .put("countryFilter", countryFilter)
+            .put("attemptId", attemptId)
         val blob = KeyVault.cipher(context).encrypt(json.toString().toByteArray())
         File(context.filesDir, "vpn-run.bin").writeBytes(blob)
         File(context.filesDir, "vpn-desired.flag").writeText("1")

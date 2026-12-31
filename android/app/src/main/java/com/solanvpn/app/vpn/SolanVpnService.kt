@@ -81,6 +81,56 @@ class SolanVpnService : VpnService() {
     /** Delayed reconnect scheduled after the core stopped; cancelled by any manual stop. */
     private var pendingReconnect: Runnable? = null
     private var lastNotifText: String? = null
+    @Volatile private var isForeground = false
+    @Volatile private var currentAttemptId = 0L
+    @Volatile private var latestStartId = -1
+
+    private fun logDiag(
+        stage: String,
+        phase: String = machine.phase.name,
+        error: Throwable? = null,
+        detail: String = "",
+    ) {
+        val elapsed = if (connectStartedAt > 0L) (SystemClock.elapsedRealtime() - connectStartedAt).coerceAtLeast(0L) else -1L
+        com.solanvpn.app.data.DiagnosticStore.append(
+            this,
+            com.solanvpn.app.data.ErrorReportPolicy.formatConnectEvent(
+                stage = stage,
+                phase = phase,
+                attemptId = currentAttemptId,
+                elapsedMs = elapsed,
+                error = error,
+                detail = detail,
+            ),
+        )
+    }
+
+    private fun updateProgressNotification(text: String) {
+        if (isForeground) {
+            updateNotification(text)
+        } else {
+            promote(text)
+        }
+    }
+
+    private fun openTunOrThrow(
+        dns: List<String>,
+        excluded: List<String>,
+        allowed: List<String>,
+        stage: String,
+    ): ParcelFileDescriptor {
+        val established = openTun(dns, excluded, allowed)
+        if (established != null) return established
+        val missingConsent = runCatching { prepare(this) != null }.getOrDefault(false)
+        val reason = if (missingConsent) "vpn_consent_missing" else "tun_establish_null"
+        logDiag(stage = stage, phase = "Error", detail = "reason=$reason")
+        val msg = if (missingConsent) {
+            "اجازهٔ VPN داده نشده است"
+        } else {
+            "ساخت تونل VPN ممکن نشد (ممکن است فیلترشکن دیگری فعال باشد)"
+        }
+        throw IllegalStateException(msg)
+    }
 
     private lateinit var incoming: Messenger
 
@@ -91,8 +141,12 @@ class SolanVpnService : VpnService() {
             val what = msg.what
             val reply = msg.replyTo
             val data = msg.data?.let { Bundle(it) } ?: Bundle()
+            val cmdAttemptId = data.getLong(EXTRA_ATTEMPT_ID, 0L)
             if (what == DISCONNECT) {
-                cancelNow()
+                if (cmdAttemptId == 0L || cmdAttemptId >= currentAttemptId) {
+                    if (cmdAttemptId > 0L) currentAttemptId = cmdAttemptId
+                    cancelNow()
+                }
             }
             worker.post {
                 when (what) {
@@ -100,8 +154,22 @@ class SolanVpnService : VpnService() {
                         if (reply != null) client = reply
                         push()
                     }
-                    CONNECT -> connect(data)
-                    DISCONNECT -> disconnect(user = true)
+                    CONNECT -> {
+                        if (cmdAttemptId > 0L && currentAttemptId > 0L && cmdAttemptId < currentAttemptId) {
+                            logDiag("msg_connect_stale_ignored", detail = "cmd=$cmdAttemptId")
+                        } else {
+                            if (cmdAttemptId > 0L) currentAttemptId = cmdAttemptId
+                            connect(data)
+                        }
+                    }
+                    DISCONNECT -> {
+                        if (cmdAttemptId > 0L && currentAttemptId > 0L && cmdAttemptId < currentAttemptId) {
+                            logDiag("msg_disconnect_stale_ignored", detail = "cmd=$cmdAttemptId")
+                        } else {
+                            if (cmdAttemptId > 0L) currentAttemptId = cmdAttemptId
+                            disconnect(user = true, stopAttemptId = cmdAttemptId)
+                        }
+                    }
                 }
             }
             true
@@ -132,6 +200,8 @@ class SolanVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
+        val cmdAttemptId = intent?.getLongExtra(EXTRA_ATTEMPT_ID, 0L) ?: 0L
         // Every startForegroundService() delivery (connect, widget/tile, boot, and the
         // STOP intent sent by VpnBridge.disconnect / WidgetController.disconnect) must be
         // answered with startForeground() before this service stops itself. Otherwise
@@ -147,28 +217,47 @@ class SolanVpnService : VpnService() {
             },
         )
         if (!promoted && stopping) {
-            // Could not enter the foreground, but the user asked to stop: still tear down.
-            cancelNow()
-            worker.post { disconnect(user = true) }
+            if (cmdAttemptId == 0L || cmdAttemptId >= currentAttemptId) {
+                if (cmdAttemptId > 0L) currentAttemptId = cmdAttemptId
+                cancelNow()
+                worker.post { disconnect(user = true, stopAttemptId = cmdAttemptId, stopStartId = startId) }
+            }
             return START_NOT_STICKY
         }
         if (!promoted) return START_NOT_STICKY
         if (stopping) {
+            if (cmdAttemptId > 0L && currentAttemptId > 0L && cmdAttemptId < currentAttemptId) {
+                logDiag("start_cmd_stop_stale_ignored", detail = "cmd=$cmdAttemptId startId=$startId")
+                return START_NOT_STICKY
+            }
+            if (cmdAttemptId > 0L) currentAttemptId = cmdAttemptId
             cancelNow()
-            worker.post { disconnect(user = true) }
+            worker.post { disconnect(user = true, stopAttemptId = cmdAttemptId, stopStartId = startId) }
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_REFRESH) {
             if (!active) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                isForeground = false
                 lastNotifText = null
-                stopSelf()
+                stopSelfResult(startId)
             }
             return START_NOT_STICKY
         }
+        if (cmdAttemptId > 0L && currentAttemptId > 0L && cmdAttemptId < currentAttemptId) {
+            logDiag("start_cmd_connect_stale_ignored", detail = "cmd=$cmdAttemptId startId=$startId")
+            return START_NOT_STICKY
+        }
+        if (cmdAttemptId > 0L) currentAttemptId = cmdAttemptId
         worker.post {
             val saved = VpnFiles.desired(this)
             if (saved == null) return@post
+            val savedAttempt = saved.optLong("attemptId", 0L)
+            if (savedAttempt > 0L && currentAttemptId > 0L && savedAttempt < currentAttemptId) {
+                logDiag("saved_desired_stale_ignored", detail = "saved=$savedAttempt")
+                return@post
+            }
+            if (savedAttempt > 0L && savedAttempt > currentAttemptId) currentAttemptId = savedAttempt
             val idle = machine.phase == VpnPhase.Disconnected || machine.phase == VpnPhase.Error
             val waiting = machine.phase == VpnPhase.Connecting && tun == null
             if (idle || waiting || intent?.action == ACTION_CONNECT) connect(bundleOf(saved))
@@ -185,7 +274,7 @@ class SolanVpnService : VpnService() {
         worker.post {
             val current = machine.phase
             if (current == VpnPhase.Connected || current == VpnPhase.Connecting) {
-                promote(if (current == VpnPhase.Connected) statusText() else "در حال اتصال")
+                updateProgressNotification(if (current == VpnPhase.Connected) statusText() else "در حال اتصال")
             }
         }
     }
@@ -243,7 +332,9 @@ class SolanVpnService : VpnService() {
         hasUpgradedThisSession = false
         currentServerRealDelayMs = -1L
         bgOptimizeBusy.set(false)
-        promote("در حال اتصال")
+        val bundleAttempt = data.getLong(EXTRA_ATTEMPT_ID, 0L)
+        if (bundleAttempt > 0L && bundleAttempt > currentAttemptId) currentAttemptId = bundleAttempt
+        updateProgressNotification("در حال اتصال")
         push()
         try {
             CoreBridge.ensure(this)
@@ -260,7 +351,7 @@ class SolanVpnService : VpnService() {
             activeDns = dns
             activeExcluded = excluded
             activeAllowed = allowed
-            val established = openTun(dns, excluded, allowed) ?: throw IllegalStateException("اجازهٔ VPN داده نشده است")
+            val established = openTunOrThrow(dns, excluded, allowed, stage = "open_tun_manual")
             synchronized(gate) { tun = established }
             val core = controller ?: CoreBridge.open(callbacks()).also { controller = it }
             if (!startCore(core, config, established.fd, token, VpnConnectPolicy.TIMEOUT_MS)) {
@@ -288,8 +379,9 @@ class SolanVpnService : VpnService() {
             harvestStats()
             stopCore()
             closeTun()
+            logDiag(stage = "connect_failed", phase = "Error", error = error, detail = "serverId=$currentServerId auto=$currentAutoSelect")
             machine.fail()
-            promote(message)
+            updateProgressNotification(message)
             push()
             val account = UsageFlush.flush(this)
             if (account.disconnect) {
@@ -300,8 +392,9 @@ class SolanVpnService : VpnService() {
             if (isPermissionError || currentAutoSelect) {
                 VpnFiles.clearDesired(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                isForeground = false
                 lastNotifText = null
-                stopSelf()
+                if (latestStartId > 0) stopSelfResult(latestStartId) else stopSelf()
                 return
             }
             // Stop before trying another server, otherwise a failover that keeps
@@ -342,7 +435,7 @@ class SolanVpnService : VpnService() {
             return
         }
         com.solanvpn.app.data.VpnRuntime.patch(this) { it.copy(lastConnected = true) }
-        promote(statusText())
+        updateProgressNotification(statusText())
         push()
         lastFlushAt = SystemClock.elapsedRealtime()
         worker.post { poll(token) }
@@ -388,9 +481,9 @@ class SolanVpnService : VpnService() {
                 currentServerRealDelayMs = cachedDelay
                 activeConfigJson = config
                 message = "در حال اتصال به ${node.name}…"
-                promote(message)
+                updateProgressNotification(message)
                 push()
-                val established = openTun(dns, excluded, allowed) ?: throw IllegalStateException("اجازهٔ VPN داده نشده است")
+                val established = openTunOrThrow(dns, excluded, allowed, stage = "open_tun_warm_cache")
                 synchronized(gate) { tun = established }
                 val core = controller ?: CoreBridge.open(callbacks()).also { controller = it }
                 val started = try {
@@ -449,7 +542,7 @@ class SolanVpnService : VpnService() {
         //    worked protocols + nearby countries + protocol diversity. Returns on the VERY FIRST
         //    server that passes real data!
         message = BestLocationPolicy.MSG_TESTING
-        promote(message)
+        updateProgressNotification(message)
         push()
 
         val freshBlacklisted = ServerBlacklistStore.activeIds(this)
@@ -531,10 +624,10 @@ class SolanVpnService : VpnService() {
             } else {
                 "${BestLocationPolicy.MSG_NEXT_SERVER} (${candidate.name})"
             }
-            promote(message)
+            updateProgressNotification(message)
             push()
 
-            val established = openTun(dns, excluded, allowed) ?: throw IllegalStateException("اجازهٔ VPN داده نشده است")
+            val established = openTunOrThrow(dns, excluded, allowed, stage = "open_tun_auto")
             synchronized(gate) { tun = established }
             val core = controller ?: CoreBridge.open(callbacks()).also { controller = it }
             val started = try {
@@ -567,7 +660,7 @@ class SolanVpnService : VpnService() {
                     stopCore()
                     closeTun()
                     message = BestLocationPolicy.MSG_NEXT_SERVER
-                    promote(message)
+                    updateProgressNotification(message)
                     push()
                     continue
                 }
@@ -952,10 +1045,13 @@ class SolanVpnService : VpnService() {
                 submitted += 1
             }
             val deadline = SystemClock.elapsedRealtime() + FastConnectPolicy.FIRST_WAVE_TIMEOUT_MS
+            var settleDeadline = 0L
             var received = 0
             while (received < submitted) {
                 if (cancelConnect.get() || generation.get() != token) break
-                val left = deadline - SystemClock.elapsedRealtime()
+                val nowEl = SystemClock.elapsedRealtime()
+                val effectiveDeadline = if (settleDeadline > 0L) minOf(deadline, settleDeadline) else deadline
+                val left = effectiveDeadline - nowEl
                 if (left <= 0L) break
                 val fut = done.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
                 received += 1
@@ -967,15 +1063,10 @@ class SolanVpnService : VpnService() {
                 allFinished.add(pair)
                 if (pair.second > 0L) {
                     winners.add(pair)
-                    // Drain any other already-completed futures without waiting, then return immediately!
-                    while (received < submitted) {
-                        val ready = done.poll() ?: break
-                        received += 1
-                        val extra = runCatching { ready.get() }.getOrNull() ?: continue
-                        allFinished.add(extra)
-                        if (extra.second > 0L) winners.add(extra)
+                    if (settleDeadline == 0L) {
+                        // Wait a short settle window so a lower-ping server in the same wave can finish.
+                        settleDeadline = SystemClock.elapsedRealtime() + FastConnectPolicy.WAVE_SETTLE_WINDOW_MS
                     }
-                    break
                 }
             }
         } finally {
@@ -989,8 +1080,7 @@ class SolanVpnService : VpnService() {
                 }
             }
         }
-        winners.sortBy { it.second }
-        return WaveProbeResult(winners)
+        return WaveProbeResult(FastConnectPolicy.rankWaveWinners(winners))
     }
 
     private fun scheduleManualVerify(core: CoreController, sanctionedOnly: Boolean, token: Int) {
@@ -1244,7 +1334,11 @@ class SolanVpnService : VpnService() {
         return !cancelConnect.get() && generation.get() == token
     }
 
-    private fun disconnect(user: Boolean) {
+    private fun disconnect(user: Boolean, stopAttemptId: Long = 0L, stopStartId: Int = -1) {
+        if (stopAttemptId > 0L && currentAttemptId > 0L && stopAttemptId < currentAttemptId) {
+            logDiag("disconnect_stale_aborted", detail = "stop=$stopAttemptId")
+            return
+        }
         cancelPendingReconnect()
         harvestStats()
         if (user) {
@@ -1262,10 +1356,19 @@ class SolanVpnService : VpnService() {
         failoverTried.clear()
         failoverCurrent = null
         push()
-        UsageFlush.flush(this)
+        // Flush usage off the blocking teardown path so a quick reconnect is never delayed.
+        val app = applicationContext
+        Thread({
+            try {
+                UsageFlush.flush(app)
+            } catch (_: Throwable) {
+            }
+        }, "solan-usage-disconnect-flush").apply { isDaemon = true }.start()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        isForeground = false
         lastNotifText = null
-        stopSelf()
+        val sid = if (stopStartId > 0) stopStartId else latestStartId
+        if (sid > 0) stopSelfResult(sid) else stopSelf()
     }
 
     /** Account exhausted/expired/disabled or device blocked: tear the tunnel down now. */
@@ -1283,7 +1386,9 @@ class SolanVpnService : VpnService() {
         connectedAt = 0L
         push()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        isForeground = false
+        lastNotifText = null
+        if (latestStartId > 0) stopSelfResult(latestStartId) else stopSelf()
     }
 
     private fun poll(token: Int) {
@@ -1501,6 +1606,7 @@ class SolanVpnService : VpnService() {
             seq = statusSeq,
             at = statusSeq,
             serverId = currentServerId,
+            attemptId = currentAttemptId,
         )
         try {
             VpnStatusStore.write(this, status)
@@ -1518,6 +1624,7 @@ class SolanVpnService : VpnService() {
             putLong("seq", status.seq)
             putLong("at", status.at)
             putLong("serverId", status.serverId)
+            putLong("attemptId", status.attemptId)
         }
         val msg = Message.obtain(null, STATUS)
         msg.data = bundle
@@ -1545,6 +1652,7 @@ class SolanVpnService : VpnService() {
         return when {
             raw.contains("کانفیگ") -> raw
             raw.contains("اجازه") -> raw
+            raw.contains("ساخت تونل") -> raw
             raw.contains("۲۵ ثانیه") || raw.contains("۱۲ ثانیه") -> raw
             raw.contains("دیتا") || raw.contains("سروری") || raw.contains("پاسخ نداد") -> raw
             raw.isBlank() -> "اتصال برقرار نشد"
@@ -1720,13 +1828,16 @@ class SolanVpnService : VpnService() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
+            isForeground = true
             lastNotifText = text
             return true
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            isForeground = false
+            logDiag(stage = "service_promote", phase = "Error", error = error)
             message = "اتصال برقرار نشد: سرویس اتصال شروع نشد"
             machine.fail()
             push()
-            stopSelf()
+            if (latestStartId > 0) stopSelfResult(latestStartId) else stopSelf()
             return false
         }
     }
@@ -1796,6 +1907,7 @@ class SolanVpnService : VpnService() {
             putLong(EXTRA_SERVER_ID, json.optLong("serverId"))
             putBoolean(EXTRA_AUTO_SELECT, json.optBoolean("autoSelect"))
             putString(EXTRA_COUNTRY_FILTER, json.optString("countryFilter"))
+            putLong(EXTRA_ATTEMPT_ID, json.optLong("attemptId", 0L))
         }
     }
 
@@ -1818,6 +1930,7 @@ class SolanVpnService : VpnService() {
         const val EXTRA_SERVER_ID = "serverId"
         const val EXTRA_AUTO_SELECT = "autoSelect"
         const val EXTRA_COUNTRY_FILTER = "countryFilter"
+        const val EXTRA_ATTEMPT_ID = "attemptId"
         private const val CHANNEL = "solan_vpn"
         private const val NOTIF_ID = 41
         private const val MAX_FAILURES = 3

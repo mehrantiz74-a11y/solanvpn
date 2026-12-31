@@ -83,7 +83,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val handler = CoroutineExceptionHandler { _, error ->
         _state.update { it.copy(busy = false, error = error.message ?: "خطای غیرمنتظره") }
     }
-    private val _state = MutableStateFlow(UiState(history = history.read(), now = System.currentTimeMillis()))
+    private val _state = MutableStateFlow(UiState(history = history.read(), pings = com.solanvpn.app.data.ProcessPingStore.snapshotServers(), dnsPings = com.solanvpn.app.data.ProcessPingStore.snapshotDns(), now = System.currentTimeMillis()))
     val state: StateFlow<UiState> = _state
     private var heartbeat: Job? = null
     private var announcements: Job? = null
@@ -491,6 +491,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             prefs.update { it[PrefsStore.Keys.token] = "" }
             AnnounceSession.clear(getApplication())
+            com.solanvpn.app.data.ProcessPingStore.clear()
             cache.clear()
             com.solanvpn.app.vpn.UsageFlush.clearSession(getApplication())
             heartbeat?.cancel()
@@ -657,7 +658,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         startAnnouncements()
         val pending = _state.value.pendingAnnouncementId
         if (pending > 0L) openAnnouncement(pending)
-        if (_state.value.autoConnect) connectSelected()
+        if (_state.value.autoConnect) {
+            _state.update { it.copy(autoConnectRequestNonce = System.currentTimeMillis()) }
+        }
+    }
+
+    fun consumeAutoConnectRequest() {
+        _state.update { it.copy(autoConnectRequestNonce = 0L) }
     }
 
     private fun startAnnouncements() {
@@ -687,7 +694,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun onAnnouncement(item: com.solanvpn.app.data.NewsItem) {
         val current = _state.value.news
         if (current.none { it.id == item.id }) {
-            _state.update { it.copy(news = listOf(item) + current, unread = it.unread + 1) }
+            _state.update { state ->
+                val nextNews = listOf(item) + state.news
+                state.copy(news = nextNews, unread = nextNews.count { it.id !in state.readNews })
+            }
         }
         AnnouncementInbox.deliver(getApplication(), item)
         val stored = prefs.current()
@@ -819,19 +829,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             sessionTitle = server.name
             sessionCountry = server.countryCode
             sessionStarted = System.currentTimeMillis()
-            prefs.update {
-                it[PrefsStore.Keys.selectedServer] = server.id
-                it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
-                it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
-            }
             lastConnectWasAuto = false
-            vpn.connect(config, mode, server.name, current.excluded.toList(), emptyList(), dns, replace, serverId = server.id, autoSelect = false)
-            WidgetController.refreshAll(getApplication())
             _state.update {
                 it.selectDestinationTab(0).copy(
                     selectedServerId = server.id,
+                    error = null,
                     info = if (replace) "تغییر روی اتصال فعال اعمال شد" else it.info,
                 )
+            }
+            vpn.connect(config, mode, server.name, current.excluded.toList(), emptyList(), dns, replace, serverId = server.id, autoSelect = false)
+            val routeDomains = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    prefs.update {
+                        it[PrefsStore.Keys.selectedServer] = server.id
+                        it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
+                        it[PrefsStore.Keys.routeDomains] = routeDomains
+                    }
+                }
+                runCatching { WidgetController.refreshAll(getApplication()) }
             }
         }
     }
@@ -900,10 +916,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             sessionCountry = initial.countryCode
             sessionStarted = System.currentTimeMillis()
             lastConnectWasAuto = true
-            prefs.update {
-                it[PrefsStore.Keys.smart] = false
-                it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
-                it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            _state.update {
+                it.selectDestinationTab(0).copy(
+                    smart = false,
+                    info = com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
+                    error = null,
+                )
             }
             vpn.connect(
                 config = config,
@@ -917,13 +935,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 autoSelect = true,
                 countryFilter = "",
             )
-            WidgetController.refreshAll(getApplication())
-            _state.update {
-                it.selectDestinationTab(0).copy(
-                    smart = false,
-                    info = com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
-                    error = null,
-                )
+            val routeDomains = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    prefs.update {
+                        it[PrefsStore.Keys.smart] = false
+                        it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
+                        it[PrefsStore.Keys.routeDomains] = routeDomains
+                    }
+                }
+                runCatching { WidgetController.refreshAll(getApplication()) }
             }
         }
     }
@@ -951,17 +972,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val app = getApplication<Application>()
             val nowMs = System.currentTimeMillis()
-            val netKey = com.solanvpn.app.vpn.NetworkFingerprint.current(app)
-            val probeCache = com.solanvpn.app.vpn.ServerProbeCacheStore.load(app, nowMs)
-            val blacklisted = com.solanvpn.app.vpn.ServerBlacklistStore.activeIds(app, nowMs)
-            val instantNode = com.solanvpn.app.vpn.FastConnectPolicy.pickInstantManualServer(
-                group = group,
-                uiPings = current.pings,
-                cache = probeCache,
-                networkKey = netKey,
-                blacklistedIds = blacklisted,
-                nowMs = nowMs,
-            )
+            val instantNode = withContext(Dispatchers.IO) {
+                val netKey = com.solanvpn.app.vpn.NetworkFingerprint.current(app)
+                val probeCache = com.solanvpn.app.vpn.ServerProbeCacheStore.load(app, nowMs)
+                val blacklisted = com.solanvpn.app.vpn.ServerBlacklistStore.activeIds(app, nowMs)
+                com.solanvpn.app.vpn.FastConnectPolicy.pickInstantManualServer(
+                    group = group,
+                    uiPings = current.pings,
+                    cache = probeCache,
+                    networkKey = netKey,
+                    blacklistedIds = blacklisted,
+                    nowMs = nowMs,
+                )
+            }
             val initial = instantNode ?: bestRespondingServer(group, current.pings) ?: group.first()
             val link = LinkParser.parse(initial.configUri)
             val dns = selectedDnsServers(current)
@@ -981,10 +1004,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             sessionCountry = initial.countryCode
             sessionStarted = System.currentTimeMillis()
             lastConnectWasAuto = !useInstant
-            prefs.update {
-                it[PrefsStore.Keys.selectedServer] = initial.id
-                it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
-                it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            _state.update {
+                it.selectDestinationTab(0).copy(
+                    selectedServerId = initial.id,
+                    info = if (useInstant) null else com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
+                    error = null,
+                )
             }
             vpn.connect(
                 config = config,
@@ -998,13 +1023,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 autoSelect = !useInstant,
                 countryFilter = normalized,
             )
-            WidgetController.refreshAll(app)
-            _state.update {
-                it.selectDestinationTab(0).copy(
-                    selectedServerId = initial.id,
-                    info = if (useInstant) null else com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
-                    error = null,
-                )
+            val routeDomains = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    prefs.update {
+                        it[PrefsStore.Keys.selectedServer] = initial.id
+                        it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
+                        it[PrefsStore.Keys.routeDomains] = routeDomains
+                    }
+                }
+                runCatching { WidgetController.refreshAll(app) }
             }
         }
     }
@@ -1059,11 +1087,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busy = true, selectedDnsId = presetId) }
             prefs.update { it[PrefsStore.Keys.selectedDnsId] = presetId }
             val answer = withContext(Dispatchers.IO) { DnsQuery.lookup(preset.primary) }
+            val dnsEntry = mapOf(presetId to if (answer.ok) answer.ms else -1)
+            com.solanvpn.app.data.ProcessPingStore.putDns(dnsEntry)
             _state.update {
+                val nextDnsPings = it.dnsPings + dnsEntry
                 it.copy(
                     busy = false,
-                    dnsPings = it.dnsPings + (presetId to if (answer.ok) answer.ms else -1),
-                    dns = com.solanvpn.app.data.DnsCatalog.sorted(it.dns, it.dnsPings + (presetId to if (answer.ok) answer.ms else -1)),
+                    dnsPings = nextDnsPings,
+                    dns = com.solanvpn.app.data.DnsCatalog.sorted(it.dns, nextDnsPings),
                     dnsResult = if (answer.ok) "${preset.name}: ${answer.ms} ms · ${answer.detail}" else "${preset.name}: ${answer.detail}",
                 )
             }
@@ -1104,6 +1135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val answer = withContext(Dispatchers.IO) { DnsQuery.lookup(preset.primary) }
             preset.id to if (answer.ok) answer.ms else -1
         }
+        com.solanvpn.app.data.ProcessPingStore.putDns(measured)
         _state.update {
             it.copy(
                 dnsTesting = false,
@@ -1212,12 +1244,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val prev = lastUiFlush.get()
             if (finished == servers.size || (now - prev >= 100L && lastUiFlush.compareAndSet(prev, now))) {
                 val snapshot = HashMap(measured)
+                com.solanvpn.app.data.ProcessPingStore.putServers(snapshot)
                 _state.update { state ->
                     state.copy(pings = state.pings + snapshot, pingDone = finished)
                 }
             }
         }
         val finalSnapshot = HashMap(measured)
+        com.solanvpn.app.data.ProcessPingStore.putServers(finalSnapshot)
         _state.update { state ->
             state.copy(testing = false, pings = state.pings + finalSnapshot, pingDone = servers.size, pingTotal = servers.size)
         }
@@ -1349,9 +1383,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun markNewsSeen() {
-        viewModelScope.launch(handler) {
-            val newest = _state.value.news.maxOfOrNull { it.id } ?: 0L
-            prefs.update { it[PrefsStore.Keys.seenNews] = newest }
+        val current = _state.value
+        val allIds = current.news.map { it.id }
+        val nextRead = current.readNews + allIds
+        val newest = allIds.maxOrNull() ?: 0L
+        _state.update { state ->
+            state.copy(
+                readNews = nextRead,
+                unread = state.news.count { item -> item.id !in nextRead },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                prefs.update {
+                    it[PrefsStore.Keys.seenNews] = newest
+                    it[PrefsStore.Keys.readNews] = nextRead.map { value -> value.toString() }.toSet()
+                }
+            }
         }
     }
 
@@ -1827,7 +1875,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun recordConnectionFailure(message: String) {
         val summary = LogSanitizer.sanitize(message, 240)
         if (!errorReportPolicy.shouldReport(summary, System.currentTimeMillis())) return
-        val realLogs = ErrorReportPolicy.buildReportLogs(summary, diagnostics.logText())
+        val snap = _state.value
+        val vpnNow = vpn.status.value
+        val elapsed = if (connectWatchStarted > 0L) (System.currentTimeMillis() - connectWatchStarted).coerceAtLeast(0L) else -1L
+        val currentEvent = ErrorReportPolicy.formatConnectEvent(
+            stage = "vm_connection_failure",
+            phase = vpnNow.phase.name,
+            attemptId = vpnNow.attemptId,
+            elapsedMs = elapsed,
+            detail = "mode=${snap.vpnMode} serverId=${vpnNow.serverId} msg=$summary",
+        )
+        DiagnosticStore.append(getApplication(), currentEvent)
+        val realLogs = ErrorReportPolicy.buildReportLogs(summary, diagnostics.logText(), currentEvent = currentEvent)
         diagnostics.record(
             type = "error",
             summary = summary,
@@ -1871,12 +1930,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun appVersion(): String = runCatching {
         getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "2.0.10" }
+    }.getOrNull().orEmpty().ifBlank { BuildConfig.VERSION_NAME }
 
     private fun appVersionCode(): Int = runCatching {
         val info = getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt() else @Suppress("DEPRECATION") info.versionCode
-    }.getOrDefault(12)
+    }.getOrDefault(BuildConfig.VERSION_CODE)
 
     override fun onCleared() {
         announcements?.cancel()

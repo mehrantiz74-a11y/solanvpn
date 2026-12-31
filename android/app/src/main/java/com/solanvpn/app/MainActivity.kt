@@ -39,6 +39,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solanvpn.app.data.PrefsStore
 import com.solanvpn.app.ui.Boot
@@ -62,6 +63,7 @@ import java.util.Calendar
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private var pendingMode by mutableStateOf<String?>(null)
+    private var deferredTunnel: Pair<String, Boolean>? = null
     private var askedNotifications = false
     private var lastVpnPermAutoPromptAt = 0L
 
@@ -70,7 +72,11 @@ class MainActivity : ComponentActivity() {
         pendingMode = null
         vm.refreshPermissions()
         if (result.resultCode == RESULT_OK && mode != null) {
-            startTunnel(mode)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                startTunnel(mode)
+            } else {
+                deferredTunnel = mode to false
+            }
         } else if (mode != null) {
             vm.set {
                 it.copy(
@@ -106,6 +112,12 @@ class MainActivity : ComponentActivity() {
                 val direction = if (state.language == "en") LayoutDirection.Ltr else LayoutDirection.Rtl
                 val hour = Calendar.getInstance().apply { timeInMillis = if (state.now > 0L) state.now else System.currentTimeMillis() }.get(Calendar.HOUR_OF_DAY)
                 LaunchedEffect(state.theme, hour) { Solan.apply(state.theme, hour) }
+                LaunchedEffect(state.autoConnectRequestNonce) {
+                    if (state.autoConnectRequestNonce > 0L) {
+                        vm.consumeAutoConnectRequest()
+                        requestTunnel("proxy")
+                    }
+                }
                 LaunchedEffect(state.phase, state.vpnMessage) {
                     if (state.phase == VpnPhase.Error && state.vpnMessage.contains("اجازهٔ VPN")) {
                         val now = System.currentTimeMillis()
@@ -297,6 +309,11 @@ class MainActivity : ComponentActivity() {
         vm.onResume()
         vm.syncFromWidget()
         requestAnnouncementPermission()
+        val deferred = deferredTunnel
+        if (deferred != null) {
+            deferredTunnel = null
+            requestTunnel(deferred.first, deferred.second)
+        }
     }
 
     private fun requestAnnouncementPermission() {
@@ -391,6 +408,10 @@ class MainActivity : ComponentActivity() {
         val phase = vm.state.value.phase
         if (phase == VpnPhase.Disconnecting) return
         if ((phase == VpnPhase.Connecting || phase == VpnPhase.Connected) && !replace) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            deferredTunnel = mode to replace
+            return
+        }
         val prep = VpnService.prepare(this)
         if (prep != null) {
             pendingMode = if (replace) "replace:$mode" else mode

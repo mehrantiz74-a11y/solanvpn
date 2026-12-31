@@ -95,8 +95,8 @@ android {
         applicationId = "com.solanvpn.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 14
-        versionName = "2.0.12"
+        versionCode = 15
+        versionName = "2.0.13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -144,7 +144,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     packaging {
         resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/AL2.0", "META-INF/LGPL2.1")
         jniLibs.useLegacyPackaging = true

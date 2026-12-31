@@ -1,6 +1,7 @@
 package com.solanvpn.app.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,6 +12,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,7 +135,19 @@ fun ConnectOrb(phase: VpnPhase, onClick: () -> Unit) {
         VpnPhase.Connecting, VpnPhase.Disconnecting -> Icons.Outlined.LockOpen
         else -> Icons.Outlined.Lock
     }
-    Box(Modifier.size(228.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(if (pressed) 0.94f else 1f, tween(70), label = "orbPress")
+    Box(
+        Modifier
+            .size(228.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Canvas(Modifier.size(228.dp)) {
             val radius = size.minDimension * 0.30f
             val hub = Offset(size.width / 2f, size.height / 2f)
@@ -315,8 +331,9 @@ fun AnnouncementBanner(items: List<NewsItem>, read: Set<Long>, unread: Int, onOp
     Column(Modifier.fillMaxWidth().glass().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(L10n.tr("اعلان‌ها"), color = Solan.text, fontFamily = Vazir, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (unread > 0) {
-                Text(unread.toString().toFaDigits(), color = Color.White, fontFamily = Vazir, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFFFF4D6D)).padding(horizontal = 8.dp, vertical = 2.dp))
+            val badgeText = UnreadBadge.format(unread)
+            if (badgeText != null) {
+                Text(badgeText, color = Color.White, fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFFFF4D6D)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
         }
         ordered.forEach { item ->
@@ -354,4 +371,15 @@ private fun formatStamp(millis: Long): String {
     val jalali = com.solanvpn.app.util.formatJalali(cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
     val clock = "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE)).toFaDigits()
     return "$jalali $clock"
+}
+
+object UnreadBadge {
+    fun format(count: Int): String? {
+        if (count <= 0) return null
+        return when (L10n.language) {
+            "en" -> if (count == 1) "1 msg" else "$count msgs"
+            "ar" -> "${count.toString().toFaDigits()} رسالة"
+            else -> "${count.toString().toFaDigits()} پیام"
+        }
+    }
 }

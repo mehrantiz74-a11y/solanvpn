@@ -133,6 +133,10 @@ class DiagnosticStore(private val file: File) {
     private fun stamp(): String = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
 
     companion object {
+        fun append(context: Context, line: String) {
+            runCatching { DiagnosticStore(context).append(line) }
+        }
+
         fun deviceModel(): String = listOf(Build.MANUFACTURER, Build.MODEL).joinToString(" ").take(120)
         fun androidVersion(): String = Build.VERSION.RELEASE ?: ""
     }
@@ -156,19 +160,46 @@ class ErrorReportPolicy(private val cooldownMs: Long = COOLDOWN_MS) {
     companion object {
         const val COOLDOWN_MS = 60_000L
 
+        fun formatConnectEvent(
+            stage: String,
+            phase: String,
+            attemptId: Long = 0L,
+            elapsedMs: Long = -1L,
+            error: Throwable? = null,
+            detail: String = "",
+        ): String {
+            val parts = ArrayList<String>(6)
+            parts.add("stage=${stage.trim().ifBlank { "unknown" }}")
+            parts.add("phase=${phase.trim().ifBlank { "unknown" }}")
+            if (attemptId > 0L) parts.add("attempt=$attemptId")
+            if (elapsedMs >= 0L) parts.add("elapsed_ms=$elapsedMs")
+            if (error != null) {
+                val cls = error.javaClass.simpleName.ifBlank { error.javaClass.name }
+                parts.add("exc=$cls")
+                val msg = error.message?.trim().orEmpty()
+                if (msg.isNotEmpty()) parts.add("err=${LogSanitizer.sanitize(msg, 180)}")
+            }
+            if (detail.isNotBlank()) parts.add("detail=${LogSanitizer.sanitize(detail.trim(), 240)}")
+            return LogSanitizer.sanitize(parts.joinToString(" "), 500)
+        }
+
         fun buildReportLogs(
             summary: String,
             rawLogText: String,
             maxLines: Int = 50,
             maxChars: Int = 4000,
+            currentEvent: String = "",
         ): String {
-            val tail = rawLogText
+            val lines = rawLogText
                 .lineSequence()
                 .map { it.trimEnd() }
                 .filter { it.isNotBlank() }
-                .toList()
-                .takeLast(maxLines)
-                .joinToString("\n")
+                .toMutableList()
+            val cleanCurrent = LogSanitizer.sanitize(currentEvent.trim(), 500)
+            if (cleanCurrent.isNotEmpty() && lines.lastOrNull()?.contains(cleanCurrent) != true) {
+                lines.add("event: $cleanCurrent")
+            }
+            val tail = lines.takeLast(maxLines).joinToString("\n")
             val sanitized = LogSanitizer.sanitize(tail, maxChars).trim()
             return sanitized.ifBlank { LogSanitizer.sanitize(summary, maxChars) }
         }

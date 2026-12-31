@@ -104,6 +104,7 @@ data class UiState(
     val readNews: Set<Long> = emptySet(),
     val focusNewsId: Long = 0L,
     val pendingAnnouncementId: Long = 0L,
+    val autoConnectRequestNonce: Long = 0L,
     val crashAutoSend: Boolean = true,
     val crashSummary: String = "",
     val crashAt: Long = 0L,

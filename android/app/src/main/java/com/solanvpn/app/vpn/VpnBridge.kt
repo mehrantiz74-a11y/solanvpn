@@ -14,9 +14,12 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import androidx.core.content.ContextCompat
+import com.solanvpn.app.data.DiagnosticStore
+import com.solanvpn.app.data.ErrorReportPolicy
 import com.solanvpn.app.data.VpnFiles
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.atomic.AtomicLong
 
 data class VpnStatus(
     val phase: VpnPhase = VpnPhase.Disconnected,
@@ -29,6 +32,7 @@ data class VpnStatus(
     val seq: Long = 0L,
     val at: Long = 0L,
     val serverId: Long = 0L,
+    val attemptId: Long = 0L,
 ) {
     fun toJson(): org.json.JSONObject = org.json.JSONObject()
         .put("phase", phase.name)
@@ -41,6 +45,7 @@ data class VpnStatus(
         .put("seq", seq)
         .put("at", at)
         .put("serverId", serverId)
+        .put("attemptId", attemptId)
 
     companion object {
         fun fromJson(json: org.json.JSONObject): VpnStatus = VpnStatus(
@@ -54,20 +59,33 @@ data class VpnStatus(
             seq = json.optLong("seq"),
             at = json.optLong("at"),
             serverId = json.optLong("serverId"),
+            attemptId = json.optLong("attemptId"),
         )
     }
 }
 
 class VpnBridge(private val context: Context) {
     private val app = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val _status = MutableStateFlow(VpnStatus())
     val status: StateFlow<VpnStatus> = _status
-    private var service: Messenger? = null
-    private var pending: Bundle? = null
-    private var bound = false
+    private val attemptGen = AtomicLong(System.currentTimeMillis() * 1000L)
+    @Volatile private var activeAttemptId = 0L
+    @Volatile private var service: Messenger? = null
+    @Volatile private var pending: Bundle? = null
+    @Volatile private var bound = false
+    @Volatile private var bindingInProgress = false
     private var listening = false
     private var connectStartedAt = 0L
     private var seq = 0L
+    private var pendingRetry: Runnable? = null
+
+    private fun nextAttemptId(): Long = attemptGen.incrementAndGet()
+
+    private fun cancelPendingRetry() {
+        pendingRetry?.let { mainHandler.removeCallbacks(it) }
+        pendingRetry = null
+    }
 
     private val incoming = Messenger(Handler(Looper.getMainLooper()) { msg ->
         if (msg.what == STATUS) {
@@ -94,6 +112,7 @@ class VpnBridge(private val context: Context) {
                         seq = intent.getLongExtra("seq", 0L),
                         at = intent.getLongExtra("at", 0L),
                         serverId = intent.getLongExtra("serverId", 0L),
+                        attemptId = intent.getLongExtra("attemptId", 0L),
                     ),
                 )
             } else {
@@ -104,12 +123,22 @@ class VpnBridge(private val context: Context) {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            if (binder == null) return
+            bindingInProgress = false
+            if (binder == null) {
+                bound = false
+                service = null
+                return
+            }
+            bound = true
             service = Messenger(binder)
             send(REGISTER, null)
-            pending?.let {
-                send(CONNECT, it)
+            val queued = pending
+            if (queued != null) {
                 pending = null
+                val queuedAttempt = queued.getLong("attemptId", 0L)
+                if (queuedAttempt == 0L || queuedAttempt >= activeAttemptId) {
+                    send(CONNECT, queued)
+                }
             }
             send(QUERY, null)
             refreshFromDisk()
@@ -117,6 +146,23 @@ class VpnBridge(private val context: Context) {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
+            bound = false
+            bindingInProgress = false
+            refreshFromDisk()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            service = null
+            bound = false
+            bindingInProgress = false
+            runCatching { app.unbindService(this) }
+            refreshFromDisk()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            service = null
+            bound = false
+            bindingInProgress = false
             refreshFromDisk()
         }
     }
@@ -124,16 +170,22 @@ class VpnBridge(private val context: Context) {
     fun bind() {
         listen()
         refreshFromDisk()
-        if (bound) return
+        if (bound || bindingInProgress) return
+        bindingInProgress = true
         val intent = Intent().setClassName(app, SERVICE)
-        bound = try {
+        val ok = try {
             app.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         } catch (_: Throwable) {
             false
         }
+        if (!ok) {
+            bound = false
+            bindingInProgress = false
+        }
     }
 
     fun unbind() {
+        cancelPendingRetry()
         if (listening) {
             try {
                 app.unregisterReceiver(receiver)
@@ -141,12 +193,13 @@ class VpnBridge(private val context: Context) {
             }
             listening = false
         }
-        if (!bound) return
+        if (!bound && !bindingInProgress) return
         try {
             app.unbindService(connection)
         } catch (_: Throwable) {
         }
         bound = false
+        bindingInProgress = false
         service = null
     }
 
@@ -165,8 +218,12 @@ class VpnBridge(private val context: Context) {
         val current = _status.value.phase
         if (current == VpnPhase.Disconnecting) return
         if (!replace && (current == VpnPhase.Connecting || current == VpnPhase.Connected)) return
-        connectStartedAt = System.currentTimeMillis()
-        seq = connectStartedAt
+        cancelPendingRetry()
+        val now = System.currentTimeMillis()
+        val attemptId = nextAttemptId()
+        activeAttemptId = attemptId
+        connectStartedAt = now
+        seq = now
         val connecting = _status.value.copy(
             phase = VpnPhase.Connecting,
             message = when {
@@ -177,12 +234,19 @@ class VpnBridge(private val context: Context) {
             title = title,
             mode = mode,
             seq = seq,
-            at = connectStartedAt,
+            at = now,
             serverId = serverId,
+            attemptId = attemptId,
         )
         _status.value = connecting
         VpnStatusStore.write(app, connecting)
-        VpnFiles.writeDesired(app, config, mode, title, excluded, allowed, dns, serverId, autoSelect, countryFilter)
+        VpnFiles.writeDesired(
+            app, config, mode, title, excluded, allowed, dns,
+            serverId = serverId,
+            autoSelect = autoSelect,
+            countryFilter = countryFilter,
+            attemptId = attemptId,
+        )
         val bundle = Bundle().apply {
             putString("config", config)
             putString("mode", mode)
@@ -194,29 +258,161 @@ class VpnBridge(private val context: Context) {
             putLong("serverId", serverId)
             putBoolean("autoSelect", autoSelect)
             putString("countryFilter", countryFilter)
+            putLong("attemptId", attemptId)
         }
         val intent = Intent().setClassName(app, SERVICE)
+            .setAction(CONNECT_ACTION)
+            .putExtra("attemptId", attemptId)
+        startForegroundServiceWithRetry(
+            intent = intent,
+            bundle = bundle,
+            title = title,
+            mode = mode,
+            serverId = serverId,
+            attemptId = attemptId,
+            startedAtMs = now,
+            retryIndex = 0,
+        )
+    }
+
+    private fun startForegroundServiceWithRetry(
+        intent: Intent,
+        bundle: Bundle,
+        title: String,
+        mode: String,
+        serverId: Long,
+        attemptId: Long,
+        startedAtMs: Long,
+        retryIndex: Int,
+    ) {
+        if (activeAttemptId != attemptId) return
         try {
             if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent) else app.startService(intent)
-        } catch (_: Throwable) {
-            _status.value = _status.value.copy(phase = VpnPhase.Error, message = "اتصال برقرار نشد: سرویس اتصال شروع نشد")
+        } catch (error: Throwable) {
+            val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+            DiagnosticStore.append(
+                app,
+                ErrorReportPolicy.formatConnectEvent(
+                    stage = "bridge_start_fgs",
+                    phase = "Connecting",
+                    attemptId = attemptId,
+                    elapsedMs = elapsed,
+                    error = error,
+                    detail = "retry_index=$retryIndex",
+                ),
+            )
+            val delayMs = VpnConnectPolicy.foregroundStartRetryDelayMs(retryIndex)
+            if (delayMs != null && activeAttemptId == attemptId) {
+                val retry = Runnable {
+                    pendingRetry = null
+                    if (activeAttemptId != attemptId) return@Runnable
+                    if (_status.value.phase != VpnPhase.Connecting) return@Runnable
+                    startForegroundServiceWithRetry(
+                        intent = intent,
+                        bundle = bundle,
+                        title = title,
+                        mode = mode,
+                        serverId = serverId,
+                        attemptId = attemptId,
+                        startedAtMs = startedAtMs,
+                        retryIndex = retryIndex + 1,
+                    )
+                }
+                pendingRetry = retry
+                mainHandler.postDelayed(retry, delayMs)
+                return
+            }
+            failConnectStart(title, mode, serverId, attemptId, error, elapsed)
             return
         }
-        if (service != null) send(CONNECT, bundle) else {
+        val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+        if (retryIndex > 0) {
+            DiagnosticStore.append(
+                app,
+                ErrorReportPolicy.formatConnectEvent(
+                    stage = "bridge_start_fgs_recovered",
+                    phase = "Connecting",
+                    attemptId = attemptId,
+                    elapsedMs = elapsed,
+                    detail = "retry_index=$retryIndex",
+                ),
+            )
+        }
+        if (service != null) {
+            send(CONNECT, bundle)
+        } else {
             pending = bundle
             bind()
         }
     }
 
-    fun disconnect() {
+    private fun failConnectStart(
+        title: String,
+        mode: String,
+        serverId: Long,
+        attemptId: Long,
+        error: Throwable,
+        elapsedMs: Long,
+    ) {
+        if (activeAttemptId != attemptId) return
+        cancelPendingRetry()
         connectStartedAt = 0L
         pending = null
-        val stopped = _status.value.copy(phase = VpnPhase.Disconnected, message = "", since = 0L, seq = System.currentTimeMillis(), at = System.currentTimeMillis())
+        VpnFiles.clearDesired(app)
+        val now = System.currentTimeMillis()
+        seq = now
+        val err = VpnStatus(
+            phase = VpnPhase.Error,
+            message = "اتصال برقرار نشد: سرویس اتصال شروع نشد",
+            mode = mode,
+            title = title,
+            up = 0L,
+            down = 0L,
+            since = 0L,
+            seq = seq,
+            at = now,
+            serverId = serverId,
+            attemptId = attemptId,
+        )
+        _status.value = err
+        VpnStatusStore.write(app, err)
+        DiagnosticStore.append(
+            app,
+            ErrorReportPolicy.formatConnectEvent(
+                stage = "bridge_start_fgs_failed",
+                phase = "Error",
+                attemptId = attemptId,
+                elapsedMs = elapsedMs,
+                error = error,
+                detail = "serverId=$serverId",
+            ),
+        )
+    }
+
+    fun disconnect() {
+        cancelPendingRetry()
+        val now = System.currentTimeMillis()
+        val stopAttemptId = nextAttemptId()
+        activeAttemptId = stopAttemptId
+        connectStartedAt = 0L
+        pending = null
+        seq = now
+        val stopped = _status.value.copy(
+            phase = VpnPhase.Disconnected,
+            message = "",
+            since = 0L,
+            seq = now,
+            at = now,
+            attemptId = stopAttemptId,
+        )
         _status.value = stopped
         VpnStatusStore.write(app, stopped)
         VpnFiles.clearDesired(app)
-        if (service != null) send(DISCONNECT, null)
-        val intent = Intent().setClassName(app, SERVICE).setAction(STOP)
+        val stopBundle = Bundle().apply { putLong("attemptId", stopAttemptId) }
+        if (service != null) send(DISCONNECT, stopBundle)
+        val intent = Intent().setClassName(app, SERVICE)
+            .setAction(STOP)
+            .putExtra("attemptId", stopAttemptId)
         try {
             if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent) else app.startService(intent)
         } catch (_: Throwable) {
@@ -253,6 +449,9 @@ class VpnBridge(private val context: Context) {
     }
 
     private fun apply(status: VpnStatus) {
+        if (status.attemptId > 0L && activeAttemptId > 0L && status.attemptId < activeAttemptId) {
+            return
+        }
         val prev = _status.value
         val now = System.currentTimeMillis()
         // When :vpn reports active Connecting progress (e.g. moving to the next best-location
@@ -266,12 +465,15 @@ class VpnBridge(private val context: Context) {
             local = prev,
             disk = status,
             osVpn = VpnStatusStore.osHasVpn(app),
-            desired = VpnFiles.desired(app) != null || prev.phase == VpnPhase.Connecting,
+            desired = VpnFiles.desired(app) != null,
             connectStartedAt = connectStartedAt,
             now = now,
         )
         if (merged.phase != VpnPhase.Connecting) {
             if (merged.phase != VpnPhase.Connected) connectStartedAt = 0L
+            if (merged.phase == VpnPhase.Error || merged.phase == VpnPhase.Disconnected) {
+                cancelPendingRetry()
+            }
         }
         _status.value = merged
     }
@@ -287,6 +489,7 @@ class VpnBridge(private val context: Context) {
         seq = data.getLong("seq"),
         at = data.getLong("at"),
         serverId = data.getLong("serverId"),
+        attemptId = data.getLong("attemptId"),
     )
 
     private fun send(what: Int, data: Bundle?) {
@@ -298,11 +501,21 @@ class VpnBridge(private val context: Context) {
             target.send(msg)
         } catch (_: Throwable) {
             service = null
+            bound = false
+            bindingInProgress = false
+            if (what == CONNECT && data != null) {
+                val cmdAttempt = data.getLong("attemptId", 0L)
+                if (cmdAttempt == 0L || cmdAttempt >= activeAttemptId) {
+                    pending = data
+                }
+            }
+            bind()
         }
     }
 
     companion object {
         const val SERVICE = "com.solanvpn.app.vpn.SolanVpnService"
+        const val CONNECT_ACTION = "com.solanvpn.app.CONNECT"
         const val STOP = "com.solanvpn.app.STOP"
         const val REGISTER = 1
         const val CONNECT = 2

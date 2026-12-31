@@ -278,7 +278,7 @@ class ReviewFixesTest {
             return service.substring(start, end)
         }
         assertTrue(body("private fun connect(data: Bundle)", "cancelConnect.set(false)").contains("cancelPendingReconnect()"))
-        assertTrue(body("private fun disconnect(user: Boolean)", "private fun stopForAccount(").contains("cancelPendingReconnect()"))
+        assertTrue(body("private fun disconnect(user: Boolean", "private fun stopForAccount(").contains("cancelPendingReconnect()"))
         assertTrue(body("private fun stopForAccount(reason: String)", "private fun poll(").contains("cancelPendingReconnect()"))
         assertTrue(body("private fun cancelNow()", "private fun noteFailure()").contains("cancelPendingReconnect()"))
         assertTrue(service.contains("pendingReconnect?.let { worker.removeCallbacks(it) }"))
@@ -317,7 +317,7 @@ class ReviewFixesTest {
         assertTrue(update.contains(".notify(NOTIF_ID, notification(text))"))
         assertFalse(update.contains("startForeground"))
         // startForeground stays for the initial promotion paths.
-        assertTrue(service.contains("promote(\"در حال اتصال\")"))
+        assertTrue(service.contains("val promoted = promote(") && service.contains("updateProgressNotification(\"در حال اتصال\")"))
     }
 
     @Test

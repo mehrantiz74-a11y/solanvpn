@@ -10,6 +10,12 @@ object VpnConnectPolicy {
     const val OS_VPN_GRACE_MS = 5_000L
     const val TIMEOUT_MESSAGE = "اتصال در ۲۵ ثانیه برقرار نشد. دوباره تلاش کن."
 
+    val FOREGROUND_START_RETRY_DELAYS_MS = longArrayOf(150L, 350L)
+
+    fun foregroundStartRetryDelayMs(attemptIndex: Int): Long? {
+        return FOREGROUND_START_RETRY_DELAYS_MS.getOrNull(attemptIndex)
+    }
+
     fun tapCancels(phase: VpnPhase): Boolean {
         return phase == VpnPhase.Connected || phase == VpnPhase.Connecting || phase == VpnPhase.Disconnecting
     }
@@ -26,6 +32,10 @@ object VpnConnectPolicy {
         connectStartedAt: Long,
         now: Long,
     ): VpnStatus {
+        // Never allow a status from an older connect attempt to overwrite a newer attempt.
+        if (disk != null && local.attemptId > 0L && disk.attemptId > 0L && disk.attemptId < local.attemptId) {
+            return local
+        }
         if (timedOut(local.phase, connectStartedAt, now)) {
             val diskPhase = disk?.phase
             if (diskPhase == null || diskPhase == VpnPhase.Connecting || diskPhase == VpnPhase.Disconnected) {
@@ -35,8 +45,19 @@ object VpnConnectPolicy {
         if (!desired && local.phase == VpnPhase.Disconnected && disk != null && disk.phase != VpnPhase.Disconnected && disk.phase != VpnPhase.Error) {
             if (disk.seq <= local.seq || local.seq == 0L) return local
         }
+        // Preserve a local Error when desired has been cleared so a stale Connecting on disk
+        // cannot revive the spinner and a periodic disk refresh does not wipe the error message.
+        if (!desired && local.phase == VpnPhase.Error) {
+            if (disk == null) return local
+            if (disk.phase == VpnPhase.Connecting) {
+                if (disk.attemptId <= local.attemptId || disk.seq <= local.seq) return local
+            }
+            if (disk.phase == VpnPhase.Error && disk.seq >= local.seq) return disk
+            if (disk.phase == VpnPhase.Disconnected && disk.seq > local.seq && disk.attemptId > local.attemptId) return disk
+            return local
+        }
         // A user disconnect stays disconnected even if another VPN app keeps TRANSPORT_VPN up.
-        if (!desired && (local.phase == VpnPhase.Disconnected || local.phase == VpnPhase.Disconnecting || local.phase == VpnPhase.Error)) {
+        if (!desired && (local.phase == VpnPhase.Disconnected || local.phase == VpnPhase.Disconnecting)) {
             if (local.phase == VpnPhase.Disconnecting && disk?.phase == VpnPhase.Disconnected) {
                 return disk
             }
