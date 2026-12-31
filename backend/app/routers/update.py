@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
+from app.apk_info import apk_info
 from app.schemas import AppUpdateOut
 
 router = APIRouter()
@@ -25,6 +26,15 @@ DEFAULT_APP_RELEASE = {
 def _load_release() -> AppUpdateOut:
     path = Path(os.environ.get("SOLAN_APP_RELEASE_FILE", DEFAULT_RELEASE_FILE))
     data = dict(DEFAULT_APP_RELEASE)
+    apk = apk_info()
+    if apk["available"]:
+        data["download_url"] = apk["url"]
+        code = apk["version_code"]
+        if code.isdigit() and int(code) > 0 and apk["version_name"]:
+            if int(code) != data["version_code"]:
+                data["changelog_fa"] = ""
+            data["version_code"] = int(code)
+            data["version_name"] = apk["version_name"]
     if path.is_file():
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))

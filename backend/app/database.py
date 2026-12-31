@@ -56,12 +56,50 @@ def _ensure_columns(sync_conn) -> None:
         sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN os_version VARCHAR(32) DEFAULT ''")
     if "app_version" not in names:
         sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN app_version VARCHAR(32) DEFAULT ''")
+    if "last_heartbeat_at" not in names:
+        sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN last_heartbeat_at DATETIME")
+    if "last_traffic_at" not in names:
+        sync_conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN last_traffic_at DATETIME")
     user_names = _columns(sync_conn, "users")
     if "traffic_reset_epoch" not in user_names:
         sync_conn.exec_driver_sql("ALTER TABLE users ADD COLUMN traffic_reset_epoch INTEGER DEFAULT 0")
+    if "guest_number" not in user_names:
+        sync_conn.exec_driver_sql("ALTER TABLE users ADD COLUMN guest_number INTEGER")
+    sync_conn.exec_driver_sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_guest_number ON users (guest_number) WHERE guest_number IS NOT NULL"
+    )
+    _number_existing_guests(sync_conn)
     admin_names = _columns(sync_conn, "admins")
     if "token_version" not in admin_names:
         sync_conn.exec_driver_sql("ALTER TABLE admins ADD COLUMN token_version INTEGER DEFAULT 0")
+
+
+_FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def guest_label(number: int) -> str:
+    """Registered/display name of guest number N, e.g. «مهمان ۱۲»."""
+    return "مهمان " + str(int(number)).translate(_FA_DIGITS)
+
+
+def _number_existing_guests(sync_conn) -> None:
+    """Give every guest without a number the next free number, in creation order.
+
+    Only users.guest_number is written. users.username is deliberately left alone:
+    phones in the field bind their usage ledger to the account username, and a
+    changed username would look like an account switch and reset that ledger.
+    Idempotent, so it is safe on every startup and after a backup restore.
+    """
+    rows = sync_conn.exec_driver_sql(
+        "SELECT id FROM users WHERE guest_number IS NULL AND (is_guest = 1 OR username LIKE 'guest-%') "
+        "ORDER BY created_at, id"
+    ).fetchall()
+    if not rows:
+        return
+    nxt = sync_conn.exec_driver_sql("SELECT COALESCE(MAX(guest_number), 0) FROM users").fetchone()[0]
+    for (user_id,) in rows:
+        nxt = int(nxt or 0) + 1
+        sync_conn.exec_driver_sql("UPDATE users SET guest_number = ? WHERE id = ?", (nxt, user_id))
 
 
 async def begin_immediate(session: AsyncSession) -> None:

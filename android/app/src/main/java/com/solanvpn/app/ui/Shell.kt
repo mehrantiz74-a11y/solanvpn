@@ -1381,6 +1381,29 @@ private fun HotspotPage(state: UiState, actions: ShellActions) {
                 }
             }
             Spacer(Modifier.height(10.dp))
+            val lanContext = androidx.compose.ui.platform.LocalContext.current
+            var lanAuthOn by remember { mutableStateOf(com.solanvpn.app.vpn.LanAuth.enabled(lanContext)) }
+            val lanPassword = remember { com.solanvpn.app.vpn.LanAuth.password(lanContext) }
+            val lanPortClash = com.solanvpn.app.vpn.LanAuth.isInternalPort(state.hotspotPort)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = lanAuthOn,
+                    onCheckedChange = { com.solanvpn.app.vpn.LanAuth.setEnabled(lanContext, it); lanAuthOn = it },
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(L10n.tr("رمز برای پروکسی (بعد از اتصال دوباره اعمال می‌شود)"), color = Solan.text, fontFamily = Vazir, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            }
+            if (lanAuthOn && lanPortClash) {
+                Text(L10n.tr("روی پورت ۱۰۸۰۸ یا ۱۰۸۰۹ رمز اعمال نمی‌شود؛ پورت دیگری مثل ۸۰۸۰ انتخاب کن."), color = Color(0xFFFFB74D), fontFamily = Vazir, fontSize = 12.sp)
+            }
+            if (lanAuthOn && !lanPortClash) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HotspotValueBox(L10n.tr("نام کاربری"), com.solanvpn.app.vpn.LanAuth.USER, Modifier.weight(1f)) { actions.onCopy(com.solanvpn.app.vpn.LanAuth.USER) }
+                    HotspotValueBox(L10n.tr("رمز"), lanPassword, Modifier.weight(1f)) { actions.onCopy(lanPassword) }
+                }
+                Text(L10n.tr("اگر دستگاه دوم در تنظیمات وای‌فای پروکسی دستی دارد و جای نام کاربری و رمز ندارد، رمز را خاموش کن."), color = Solan.muted, fontFamily = Vazir, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(10.dp))
             proxySteps(guide, host, port).forEachIndexed { index, step ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Box(Modifier.size(22.dp).clip(CircleShape).background(Color(0xFF3D4F86)), contentAlignment = Alignment.Center) {
@@ -1395,7 +1418,7 @@ private fun HotspotPage(state: UiState, actions: ShellActions) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(L10n.tr("کد تلگرام را با دوربین دستگاه دوم اسکن کن تا پروکسی خودش اضافه شود."), color = Solan.muted, fontFamily = Vazir, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
-                    QrCard(com.solanvpn.app.vpn.HotspotShare.telegramPayload(state.hotspotIp, state.hotspotPort), 132.dp)
+                    QrCard(com.solanvpn.app.vpn.HotspotShare.telegramPayload(state.hotspotIp, state.hotspotPort, if (lanAuthOn && !lanPortClash) lanPassword else ""), 132.dp)
                 }
             }
         }

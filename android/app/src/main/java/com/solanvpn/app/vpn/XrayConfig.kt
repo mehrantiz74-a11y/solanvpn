@@ -12,23 +12,89 @@ object XrayConfig {
         blockAds: Boolean = false,
         allowLan: Boolean = false,
         lanPort: Int = DEFAULT_LAN_PORT,
+        lanPassword: String = "",
     ): String {
         val outbound = if (link.rawConfig != null && link.rawConfig.trim().startsWith("{")) {
             val obj = JSONObject(link.rawConfig)
-            if (obj.has("outbounds")) return ensureTun(obj, dns, onlyDomains, fragment, blockAds, allowLan, lanPort)
+            if (obj.has("outbounds")) return ensureTun(obj, dns, onlyDomains, fragment, blockAds, allowLan, lanPort, lanPassword)
             outboundFromRaw(obj)
         } else {
             protocolOutbound(link)
         }
         applyFragment(outbound, fragment)
-        return document(outbound, dns, onlyDomains, blockAds, allowLan, lanPort)
+        return document(outbound, dns, onlyDomains, blockAds, allowLan, lanPort, lanPassword)
     }
 
-    fun dnsOnly(servers: List<String>, allowLan: Boolean = false, lanPort: Int = DEFAULT_LAN_PORT): String {
+    /**
+     * Minimal outbound-only Xray config for [CoreBridge.measureOutboundDelay].
+     * Uses empty inbounds so it never opens TUN or binds local ports, allowing safe parallel probing.
+     */
+    fun probe(
+        link: ParsedLink,
+        dns: List<String>,
+        fragment: String = "off",
+    ): String {
+        if (link.rawConfig != null && link.rawConfig.trim().startsWith("{")) {
+            val obj = JSONObject(link.rawConfig)
+            if (obj.has("outbounds")) {
+                obj.put("inbounds", JSONArray())
+                obj.put("log", JSONObject().put("loglevel", "none"))
+                val outbounds = obj.optJSONArray("outbounds")
+                if (outbounds != null) {
+                    for (i in 0 until outbounds.length()) {
+                        val ob = outbounds.optJSONObject(i) ?: continue
+                        if (ob.optString("tag") == "proxy" || ob.optString("protocol") != "freedom") {
+                            applyFragment(ob, fragment)
+                        }
+                    }
+                }
+                return obj.toString()
+            }
+        }
+        val outbound = if (link.rawConfig != null && link.rawConfig.trim().startsWith("{")) {
+            outboundFromRaw(JSONObject(link.rawConfig))
+        } else {
+            protocolOutbound(link)
+        }
+        applyFragment(outbound, fragment)
+        val root = JSONObject()
+        root.put("log", JSONObject().put("loglevel", "none"))
+        root.put("inbounds", JSONArray())
+        root.put(
+            "outbounds",
+            JSONArray()
+                .put(outbound.put("tag", "proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct"))
+                .put(JSONObject().put("protocol", "blackhole").put("tag", "block")),
+        )
+        val servers = JSONArray()
+        dns.filter { it.isNotBlank() }.forEach { address ->
+            servers.put(JSONObject().put("address", address).put("detour", "proxy"))
+        }
+        if (servers.length() == 0) servers.put(JSONObject().put("address", "1.1.1.1").put("detour", "proxy"))
+        root.put("dns", JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4"))
+        val rules = JSONArray()
+            .put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
+                    .put("outboundTag", "direct"),
+            )
+            .put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("network", "tcp,udp")
+                    .put("outboundTag", "proxy"),
+            )
+        root.put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
+        return root.toString()
+    }
+
+    fun dnsOnly(servers: List<String>, allowLan: Boolean = false, lanPort: Int = DEFAULT_LAN_PORT, lanPassword: String = ""): String {
         val freedom = JSONObject()
             .put("tag", "proxy")
             .put("protocol", "freedom")
-        return document(freedom, servers.ifEmpty { listOf("1.1.1.1") }, emptyList(), false, allowLan, lanPort)
+        return document(freedom, servers.ifEmpty { listOf("1.1.1.1") }, emptyList(), false, allowLan, lanPort, lanPassword)
     }
 
     fun lanListen(allowLan: Boolean): String = if (allowLan) "0.0.0.0" else "127.0.0.1"
@@ -39,7 +105,7 @@ object XrayConfig {
     const val HTTP_PORT = 10809
     const val DEFAULT_LAN_PORT = 8080
 
-    private fun document(proxy: JSONObject, dns: List<String>, onlyDomains: List<String>, blockAds: Boolean, allowLan: Boolean, lanPort: Int): String {
+    private fun document(proxy: JSONObject, dns: List<String>, onlyDomains: List<String>, blockAds: Boolean, allowLan: Boolean, lanPort: Int, lanPassword: String): String {
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning"))
         root.put("stats", JSONObject())
@@ -60,7 +126,7 @@ object XrayConfig {
                     JSONObject().put("enabled", true).put("destOverride", JSONArray().put("http").put("tls").put("quic")),
                 ),
         )
-        appendLanInbounds(inbounds, allowLan, lanPort)
+        appendLanInbounds(inbounds, allowLan, lanPort, lanPassword)
         root.put("inbounds", inbounds)
         val outbounds = JSONArray()
             .put(proxy.put("tag", "proxy"))
@@ -108,13 +174,16 @@ object XrayConfig {
             rules.put(JSONObject().put("type", "field").put("domain", domains).put("outboundTag", "proxy"))
             rules.put(JSONObject().put("type", "field").put("network", "tcp,udp").put("outboundTag", "direct"))
         } else {
+            // Iranian sites (.ir) go out directly: faster for the user and they see an Iranian IP.
+            // Placed after the ad-block rule, and never used in sanctioned-sites-only mode.
+            rules.put(iranDirectRule())
             rules.put(JSONObject().put("type", "field").put("network", "tcp,udp").put("outboundTag", "proxy"))
         }
         root.put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
         return root.toString()
     }
 
-    private fun ensureTun(full: JSONObject, dns: List<String>, onlyDomains: List<String>, fragment: String, blockAds: Boolean, allowLan: Boolean, lanPort: Int): String {
+    private fun ensureTun(full: JSONObject, dns: List<String>, onlyDomains: List<String>, fragment: String, blockAds: Boolean, allowLan: Boolean, lanPort: Int, lanPassword: String): String {
         if (!full.has("inbounds")) full.put("inbounds", JSONArray())
         val inbounds = full.getJSONArray("inbounds")
         var hasTun = false
@@ -126,7 +195,7 @@ object XrayConfig {
                 JSONObject().put("tag", "tun").put("protocol", "tun").put("settings", JSONObject().put("MTU", 1500)),
             )
         }
-        appendLanInbounds(inbounds, allowLan, lanPort)
+        appendLanInbounds(inbounds, allowLan, lanPort, lanPassword)
         if (!full.has("stats") || full.isNull("stats")) full.put("stats", JSONObject())
         // Raw JSON configs must report traffic too; keep any other existing policy settings.
         val policy = full.optJSONObject("policy") ?: JSONObject()
@@ -174,8 +243,33 @@ object XrayConfig {
                 rules.put(JSONObject().put("type", "field").put("network", "tcp,udp").put("outboundTag", "proxy"))
             }
         }
-        full.put("routing", routing.put("rules", withIpv6Proxy(rules)))
+        val ordered = withIpv6Proxy(rules)
+        if (onlyDomains.isEmpty() && outbounds != null) {
+            var hasDirect = false
+            for (i in 0 until outbounds.length()) {
+                if (outbounds.optJSONObject(i)?.optString("tag") == "direct") hasDirect = true
+            }
+            if (!hasDirect) outbounds.put(JSONObject().put("protocol", "freedom").put("tag", "direct"))
+        }
+        full.put("routing", routing.put("rules", if (onlyDomains.isEmpty()) withIranDirect(ordered) else ordered))
         return full.toString()
+    }
+
+    /** Keeps the IPv6 rule first and any block rules (ads) ahead of the Iran rule. */
+    private fun withIranDirect(rules: JSONArray): JSONArray {
+        val result = JSONArray()
+        var added = false
+        for (index in 0 until rules.length()) {
+            val rule = rules.getJSONObject(index)
+            val keepFirst = index == 0 || rule.optString("outboundTag") == "block"
+            if (!added && !keepFirst) {
+                result.put(iranDirectRule())
+                added = true
+            }
+            result.put(rule)
+        }
+        if (!added) result.put(iranDirectRule())
+        return result
     }
 
     private fun withIpv6Proxy(rules: JSONArray): JSONArray {
@@ -190,7 +284,7 @@ object XrayConfig {
         return ordered
     }
 
-    private fun appendLanInbounds(inbounds: JSONArray, allowLan: Boolean, lanPort: Int) {
+    private fun appendLanInbounds(inbounds: JSONArray, allowLan: Boolean, lanPort: Int, lanPassword: String) {
         val listen = lanListen(allowLan)
         val port = cleanLanPort(lanPort)
         if (port != SOCKS_PORT) {
@@ -233,12 +327,35 @@ object XrayConfig {
                 .put("listen", listen)
                 .put("port", port)
                 .put("protocol", "mixed")
-                .put("settings", JSONObject().put("udp", true).put("auth", "noauth"))
+                .put("settings", mixedSettings(allowLan, lanPort, lanPassword))
                 .put(
                     "sniffing",
                     JSONObject().put("enabled", true).put("destOverride", JSONArray().put("http").put("tls").put("quic")),
                 ),
         )
+    }
+
+    /**
+     * Password auth only on the shared LAN/hotspot inbound, and only while it is shared.
+     * socks-in (10808) and http-in (10809) stay on 127.0.0.1 without auth for the app itself.
+     * If the shared port is 10808 or 10809 the shared inbound replaces that internal one,
+     * so auth is not applied there (LanAuth.forConfig already returns "").
+     */
+    private fun mixedSettings(allowLan: Boolean, lanPort: Int, password: String): JSONObject {
+        val settings = JSONObject().put("udp", true)
+        if (!allowLan || password.isEmpty() || LanAuth.isInternalPort(lanPort)) return settings.put("auth", "noauth")
+        val account = JSONObject().put("user", LanAuth.USER).put("pass", password)
+        return settings.put("auth", "password").put("accounts", JSONArray().put(account))
+    }
+
+    // Domain list instead of geosite:category-ir / geoip:ir, so routing never depends on
+    // the geo data files being loadable. "domain:ir" matches ir and every *.ir name.
+    private val IRAN_DOMAINS = listOf("domain:ir", "domain:xn--mgba3a4f16a")
+
+    private fun iranDirectRule(): JSONObject {
+        val domains = JSONArray()
+        IRAN_DOMAINS.forEach { domains.put(it) }
+        return JSONObject().put("type", "field").put("domain", domains).put("outboundTag", "direct")
     }
 
     private fun upsertInbound(inbounds: JSONArray, tag: String, inbound: JSONObject) {

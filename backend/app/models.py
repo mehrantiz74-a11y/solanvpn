@@ -45,6 +45,8 @@ class User(Base):
     referral_code: Mapped[str] = mapped_column(String(32), default="", index=True)
     referred_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Sequential guest number (guest N, shown as «مهمان N»). NULL for normal users.
+    guest_number: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
 
     devices: Mapped[list["Device"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
@@ -69,6 +71,9 @@ class Device(Base):
     app_version: Mapped[str] = mapped_column(String(32), default="")
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Presence tracking for the admin "online users" view (added 2026-12-30).
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    last_traffic_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
 
     user: Mapped[User] = relationship(back_populates="devices")
 

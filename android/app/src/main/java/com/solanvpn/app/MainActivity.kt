@@ -63,11 +63,21 @@ class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private var pendingMode by mutableStateOf<String?>(null)
     private var askedNotifications = false
+    private var lastVpnPermAutoPromptAt = 0L
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val mode = pendingMode
         pendingMode = null
-        if (result.resultCode == RESULT_OK && mode != null) startTunnel(mode)
+        vm.refreshPermissions()
+        if (result.resultCode == RESULT_OK && mode != null) {
+            startTunnel(mode)
+        } else if (mode != null) {
+            vm.set {
+                it.copy(
+                    error = L10n.tr("برای اتصال باید اجازهٔ VPN را تأیید کنید. دوباره دکمهٔ اتصال را بزنید و گزینهٔ «تأیید» را انتخاب کنید."),
+                )
+            }
+        }
     }
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { vm.refreshPermissions() }
@@ -96,6 +106,30 @@ class MainActivity : ComponentActivity() {
                 val direction = if (state.language == "en") LayoutDirection.Ltr else LayoutDirection.Rtl
                 val hour = Calendar.getInstance().apply { timeInMillis = if (state.now > 0L) state.now else System.currentTimeMillis() }.get(Calendar.HOUR_OF_DAY)
                 LaunchedEffect(state.theme, hour) { Solan.apply(state.theme, hour) }
+                LaunchedEffect(state.phase, state.vpnMessage) {
+                    if (state.phase == VpnPhase.Error && state.vpnMessage.contains("اجازهٔ VPN")) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastVpnPermAutoPromptAt >= 5_000L) {
+                            lastVpnPermAutoPromptAt = now
+                            val prep = VpnService.prepare(this@MainActivity)
+                            if (prep != null) {
+                                pendingMode = when {
+                                    state.vpnMode == "dns" -> "dns"
+                                    vm.wasLastConnectAuto() -> "smart"
+                                    else -> "proxy"
+                                }
+                                vm.set { it.copy(info = L10n.tr("اجازهٔ VPN لغو شده بود؛ لطفاً دوباره تأیید کنید")) }
+                                vpnPermission.launch(prep)
+                            } else {
+                                vm.set {
+                                    it.copy(
+                                        error = L10n.tr("اجازهٔ VPN توسط سیستم مسدود شده؛ اگر فیلترشکن دیگری فعال است خاموش کنید و دوباره تلاش کنید."),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 CompositionLocalProvider(LocalLayoutDirection provides direction) {
                     BackHandler(enabled = state.stepBack() != null) { vm.goBack() }
                     Box(Modifier.fillMaxSize()) {

@@ -24,4 +24,21 @@ object CoreBridge {
     fun open(callback: CoreCallbackHandler): CoreController {
         return Libv2ray.newCoreController(callback)
     }
+
+    /**
+     * Measures real end-to-end HTTP delay through an outbound-only Xray config
+     * without opening a TUN interface or binding local ports.
+     * Returns positive delay in ms on success, or -1L on failure.
+     */
+    fun measureOutboundDelay(
+        configJson: String,
+        url: String = BestLocationPolicy.PROBE_URLS.first(),
+    ): Long {
+        return try {
+            val delay = Libv2ray.measureOutboundDelay(configJson, url)
+            if (delay > 0L) delay else -1L
+        } catch (_: Throwable) {
+            -1L
+        }
+    }
 }

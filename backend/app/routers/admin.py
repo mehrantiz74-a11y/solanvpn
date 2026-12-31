@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import shutil
@@ -15,7 +17,7 @@ from starlette.background import BackgroundTask
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.account import admin_user_payload, apply_traffic_delta, bytes_from_gb, ensure_identity, expiry_from, isoformat, unblock_owned_device
+from app.account import admin_user_payload, guest_display_name, apply_traffic_delta, bytes_from_gb, ensure_identity, expiry_from, isoformat, unblock_owned_device
 from app.backup import (
     apply_runtime_secret,
     build_backup_archive,
@@ -29,6 +31,7 @@ from app.deps import current_admin, get_session, require_admin
 from app.ratelimit import enforce_rate_limit
 from app.fcm import dispatch_announcement
 from app.links import normalize_support_url
+from app.jalali import format_jalali, to_persian_digits
 from app.models import (
     AdminUser,
     Announcement,
@@ -94,7 +97,7 @@ async def _put_setting(session: AsyncSession, key: str, value: str) -> None:
 async def login(body: AdminLoginIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     enforce_rate_limit(request, "admin-login", 8)
     admin = await session.scalar(select(AdminUser).where(AdminUser.username == body.username.strip()))
-    if admin is None or not verify_password(body.password, admin.password_hash):
+    if admin is None or not await asyncio.to_thread(verify_password, body.password, admin.password_hash):
         raise HTTPException(status_code=401, detail="نام کاربری یا رمز عبور مدیر نادرست است")
     return {"access_token": _admin_token(request, admin), "token_type": "bearer", "username": admin.username}
 
@@ -106,9 +109,9 @@ async def change_password(
     admin: AdminUser = Depends(current_admin),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    if not verify_password(body.current_password, admin.password_hash):
+    if not await asyncio.to_thread(verify_password, body.current_password, admin.password_hash):
         raise HTTPException(status_code=401, detail="رمز فعلی مدیر نادرست است")
-    admin.password_hash = hash_password(body.new_password, request.app.state.settings.bcrypt_rounds)
+    admin.password_hash = await asyncio.to_thread(hash_password, body.new_password, request.app.state.settings.bcrypt_rounds)
     admin.token_version = int(admin.token_version or 0) + 1
     await session.flush()
     return {"access_token": _admin_token(request, admin), "token_type": "bearer", "username": admin.username}
@@ -135,16 +138,130 @@ async def stats(_: AdminUser = Depends(current_admin), session: AsyncSession = D
     }
 
 
+# --- Online users (added 2026-12-30) ---------------------------------------
+# A device counts as online when it sent a heartbeat in the last
+# ONLINE_HEARTBEAT_WINDOW seconds AND its reported traffic grew within the last
+# ONLINE_TRAFFIC_WINDOW seconds. The app heartbeats every ~30 s while the VPN is
+# connected (even with the app closed) but also every ~20 s while the app is open
+# and disconnected, so a recent heartbeat alone does not mean "connected".
+ONLINE_HEARTBEAT_WINDOW = 90
+ONLINE_TRAFFIC_WINDOW = 150
+
+
+def _online_devices_query(now):
+    return (
+        select(Device, User)
+        .join(User, User.id == Device.user_id)
+        .where(
+            Device.is_revoked.is_(False),
+            Device.last_heartbeat_at.is_not(None),
+            Device.last_traffic_at.is_not(None),
+            Device.last_heartbeat_at >= now - timedelta(seconds=ONLINE_HEARTBEAT_WINDOW),
+            Device.last_traffic_at >= now - timedelta(seconds=ONLINE_TRAFFIC_WINDOW),
+        )
+        .order_by(Device.last_heartbeat_at.desc())
+    )
+
+
+@router.get("/online")
+async def online_users(_: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict:
+    now = utcnow()
+    rows = (await session.execute(_online_devices_query(now))).all()
+    items = []
+    for device, user in rows:
+        seen = device.last_heartbeat_at
+        seconds = max(0, int((now - seen).total_seconds())) if seen else None
+        is_guest = bool(user.is_guest) or (user.username or "").startswith("guest-")
+        guest_name = guest_display_name(user) if user.guest_number else "مهمان"
+        items.append(
+            {
+                "device_row_id": device.id,
+                "user_id": user.id,
+                "username": user.username,
+                "display_name": guest_name if is_guest else user.username,
+                "is_guest": is_guest,
+                "device_model": device.device_model or "",
+                "os_version": device.os_version or "",
+                "app_version": device.app_version or "",
+                "last_seen": isoformat(seen),
+                "seconds_ago": seconds,
+                "last_traffic_at": isoformat(device.last_traffic_at),
+                "server": None,
+            }
+        )
+    return {
+        "count": len(items),
+        "users_count": len({item["user_id"] for item in items}),
+        "online_user_ids": sorted({item["user_id"] for item in items}),
+        "heartbeat_window": ONLINE_HEARTBEAT_WINDOW,
+        "traffic_window": ONLINE_TRAFFIC_WINDOW,
+        "server_time": isoformat(now),
+        "online": items,
+    }
+
+
+# --- Last visit (added 2026-12-30) -----------------------------------------
+TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
+
+
+def _device_last_visit(device: Device):
+    values = [v for v in (device.last_heartbeat_at, device.last_seen, device.last_traffic_at) if v is not None]
+    return max(values) if values else None
+
+
+def _visit_payload(value, now) -> dict:
+    if value is None:
+        return {"last_visit": None, "last_visit_seconds": None, "last_visit_full": None}
+    local = value.replace(tzinfo=timezone.utc).astimezone(TEHRAN_TZ)
+    return {
+        "last_visit": isoformat(value),
+        "last_visit_seconds": max(0, int((now - value).total_seconds())),
+        "last_visit_full": format_jalali(local) + " ساعت " + to_persian_digits(local.strftime("%H:%M")) + " (به وقت تهران)",
+    }
+
+
 @router.get("/users")
 async def list_users(_: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict:
     rows = (await session.scalars(select(User).order_by(User.id.desc()))).all()
+    now = utcnow()
+    latest = {}
+    bound_counts = {}
+    for device in (await session.scalars(select(Device))).all():
+        if not device.is_revoked:
+            bound_counts[device.user_id] = bound_counts.get(device.user_id, 0) + 1
+        seen = _device_last_visit(device)
+        if seen is not None and (device.user_id not in latest or seen > latest[device.user_id]):
+            latest[device.user_id] = seen
+    # Logging out deletes the device. Keep a fallback for those users from
+    # activity the app itself recorded (guest activation, used device link codes).
+    missing = [row.id for row in rows if row.id not in latest]
+    if missing:
+        grants = (await session.execute(
+            select(GuestDeviceGrant.user_id, func.max(GuestDeviceGrant.created_at))
+            .where(GuestDeviceGrant.user_id.in_(missing))
+            .group_by(GuestDeviceGrant.user_id)
+        )).all()
+        links = (await session.execute(
+            select(DeviceLinkCode.user_id, func.max(DeviceLinkCode.used_at))
+            .where(DeviceLinkCode.user_id.in_(missing), DeviceLinkCode.used_at.is_not(None))
+            .group_by(DeviceLinkCode.user_id)
+        )).all()
+        tickets = (await session.execute(
+            select(SupportTicket.user_id, func.max(SupportMessage.created_at))
+            .join(SupportMessage, SupportMessage.ticket_id == SupportTicket.id)
+            .where(SupportTicket.user_id.in_(missing), SupportMessage.sender == "user")
+            .group_by(SupportTicket.user_id)
+        )).all()
+        for user_id, seen in [*grants, *links, *tickets]:
+            if isinstance(seen, str):
+                seen = datetime.fromisoformat(seen)
+            if seen is not None and (user_id not in latest or seen > latest[user_id]):
+                latest[user_id] = seen
     users = []
     for row in rows:
         payload = admin_user_payload(row)
-        bound = await session.scalar(
-            select(func.count()).select_from(Device).where(Device.user_id == row.id, Device.is_revoked.is_(False))
-        )
-        payload["bound_devices"] = int(bound or 0)
+        payload["bound_devices"] = int(bound_counts.get(row.id, 0))
+        payload.update(_visit_payload(latest.get(row.id), now))
         users.append(payload)
     return {"users": users}
 
@@ -164,7 +281,7 @@ async def create_user(
     limit = None if body.unlimited else bytes_from_gb(body.traffic_limit_gb)
     user = User(
         username=username,
-        password_hash=hash_password(body.password, request.app.state.settings.bcrypt_rounds),
+        password_hash=await asyncio.to_thread(hash_password, body.password, request.app.state.settings.bcrypt_rounds),
         expires_at=expiry_from(body.expiry_days, body.expires_at),
         traffic_limit_bytes=limit,
         used_bytes=0,
@@ -195,7 +312,9 @@ async def update_user(
     if user is None:
         raise HTTPException(status_code=404, detail="کاربر پیدا نشد")
     if body.password:
-        user.password_hash = hash_password(body.password, request.app.state.settings.bcrypt_rounds)
+        user.password_hash = await asyncio.to_thread(hash_password, body.password, request.app.state.settings.bcrypt_rounds)
+        # ensure_identity() below issues a new key, so a leaked one stops working.
+        user.subscription_key = ""
         # Revoke every existing session, as reset-devices does. The marker also prevents
         # an old token from working again if the same device later signs in.
         await session.execute(delete(Device).where(Device.user_id == user.id))
@@ -502,6 +621,8 @@ async def delete_subscription(
 
 @router.get("/devices")
 async def list_devices(_: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict:
+    now = utcnow()
+    online_ids = {device.id for device, _user in (await session.execute(_online_devices_query(now))).all()}
     rows = (await session.scalars(select(Device).order_by(Device.last_seen.desc()))).all()
     payload = []
     for row in rows:
@@ -511,12 +632,14 @@ async def list_devices(_: AdminUser = Depends(current_admin), session: AsyncSess
             {
                 "id": row.id,
                 "user_id": row.user_id,
-                "username": user.username if user else "",
+                "username": guest_display_name(user) if user else "",
                 "device_id": row.device_id,
                 "device_model": row.device_model,
                 "used_mb": round(used / (1024 * 1024), 1),
                 "is_revoked": row.is_revoked,
                 "last_seen": isoformat(row.last_seen),
+                "is_online": row.id in online_ids,
+                **_visit_payload(_device_last_visit(row), now),
             }
         )
     return {"devices": payload}
@@ -743,7 +866,7 @@ async def admin_tickets(_: AdminUser = Depends(current_admin), session: AsyncSes
             {
                 "id": row.id,
                 "user_id": row.user_id,
-                "username": user.username if user else "",
+                "username": guest_display_name(user) if user else "",
                 "topic": row.topic,
                 "status": row.status,
                 "updated_at": isoformat(row.updated_at),
@@ -914,7 +1037,19 @@ def _report_out(row: UserReport) -> dict:
 @router.get("/reports")
 async def list_reports(_: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict:
     rows = (await session.scalars(select(UserReport).order_by(UserReport.id.desc()))).all()
-    return {"reports": [_report_out(row) for row in rows]}
+    # Older reports from guest phones stored guest-<fingerprint>; show «مهمان N».
+    legacy = {row.username for row in rows if (row.username or "").startswith("guest-")}
+    names: dict[str, str] = {}
+    if legacy:
+        guests = (await session.scalars(select(User).where(User.username.in_(legacy)))).all()
+        names = {g.username: guest_display_name(g) for g in guests if g.guest_number}
+    reports = []
+    for row in rows:
+        item = _report_out(row)
+        if row.username in names:
+            item["username"] = names[row.username]
+        reports.append(item)
+    return {"reports": reports}
 
 
 @router.delete("/reports")
@@ -999,12 +1134,18 @@ async def put_settings(
 @router.get("/reseller-requests")
 async def list_reseller_requests(_: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict:
     rows = (await session.scalars(select(ResellerRequest).order_by(ResellerRequest.id.desc()))).all()
+    guest_ids = {row.user_id for row in rows}
+    guest_names: dict[int, str] = {}
+    if guest_ids:
+        for u in (await session.scalars(select(User).where(User.id.in_(guest_ids)))).all():
+            if u.guest_number and (u.is_guest or (u.username or "").startswith("guest-")):
+                guest_names[u.id] = guest_display_name(u)
     return {
         "requests": [
             {
                 "id": row.id,
                 "user_id": row.user_id,
-                "username": row.username,
+                "username": guest_names.get(row.user_id, row.username),
                 "device_model": row.device_model,
                 "note": row.note,
                 "status": row.status,

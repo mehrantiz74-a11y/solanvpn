@@ -28,6 +28,7 @@ data class VpnStatus(
     val since: Long = 0L,
     val seq: Long = 0L,
     val at: Long = 0L,
+    val serverId: Long = 0L,
 ) {
     fun toJson(): org.json.JSONObject = org.json.JSONObject()
         .put("phase", phase.name)
@@ -39,6 +40,7 @@ data class VpnStatus(
         .put("since", since)
         .put("seq", seq)
         .put("at", at)
+        .put("serverId", serverId)
 
     companion object {
         fun fromJson(json: org.json.JSONObject): VpnStatus = VpnStatus(
@@ -51,6 +53,7 @@ data class VpnStatus(
             since = json.optLong("since"),
             seq = json.optLong("seq"),
             at = json.optLong("at"),
+            serverId = json.optLong("serverId"),
         )
     }
 }
@@ -90,6 +93,7 @@ class VpnBridge(private val context: Context) {
                         since = intent.getLongExtra("since", 0L),
                         seq = intent.getLongExtra("seq", 0L),
                         at = intent.getLongExtra("at", 0L),
+                        serverId = intent.getLongExtra("serverId", 0L),
                     ),
                 )
             } else {
@@ -154,6 +158,9 @@ class VpnBridge(private val context: Context) {
         allowed: List<String>,
         dns: List<String>,
         replace: Boolean = false,
+        serverId: Long = 0L,
+        autoSelect: Boolean = false,
+        countryFilter: String = "",
     ) {
         val current = _status.value.phase
         if (current == VpnPhase.Disconnecting) return
@@ -162,15 +169,20 @@ class VpnBridge(private val context: Context) {
         seq = connectStartedAt
         val connecting = _status.value.copy(
             phase = VpnPhase.Connecting,
-            message = if (replace) "در حال اعمال تغییر" else "",
+            message = when {
+                autoSelect -> BestLocationPolicy.MSG_TESTING
+                replace -> "در حال اعمال تغییر"
+                else -> ""
+            },
             title = title,
             mode = mode,
             seq = seq,
             at = connectStartedAt,
+            serverId = serverId,
         )
         _status.value = connecting
         VpnStatusStore.write(app, connecting)
-        VpnFiles.writeDesired(app, config, mode, title, excluded, allowed, dns)
+        VpnFiles.writeDesired(app, config, mode, title, excluded, allowed, dns, serverId, autoSelect, countryFilter)
         val bundle = Bundle().apply {
             putString("config", config)
             putString("mode", mode)
@@ -179,6 +191,9 @@ class VpnBridge(private val context: Context) {
             putStringArrayList("allowed", ArrayList(allowed))
             putStringArrayList("dns", ArrayList(dns.ifEmpty { listOf("1.1.1.1") }))
             putBoolean("replace", replace)
+            putLong("serverId", serverId)
+            putBoolean("autoSelect", autoSelect)
+            putString("countryFilter", countryFilter)
         }
         val intent = Intent().setClassName(app, SERVICE)
         try {
@@ -238,13 +253,22 @@ class VpnBridge(private val context: Context) {
     }
 
     private fun apply(status: VpnStatus) {
+        val prev = _status.value
+        val now = System.currentTimeMillis()
+        // When :vpn reports active Connecting progress (e.g. moving to the next best-location
+        // candidate or verifying tunnel data), refresh the local connect deadline.
+        if (status.phase == VpnPhase.Connecting && status.seq > prev.seq &&
+            (status.message != prev.message || status.title != prev.title)
+        ) {
+            connectStartedAt = now
+        }
         val merged = VpnConnectPolicy.merge(
-            local = _status.value,
+            local = prev,
             disk = status,
             osVpn = VpnStatusStore.osHasVpn(app),
-            desired = VpnFiles.desired(app) != null || _status.value.phase == VpnPhase.Connecting,
+            desired = VpnFiles.desired(app) != null || prev.phase == VpnPhase.Connecting,
             connectStartedAt = connectStartedAt,
-            now = System.currentTimeMillis(),
+            now = now,
         )
         if (merged.phase != VpnPhase.Connecting) {
             if (merged.phase != VpnPhase.Connected) connectStartedAt = 0L
@@ -262,6 +286,7 @@ class VpnBridge(private val context: Context) {
         since = data.getLong("since"),
         seq = data.getLong("seq"),
         at = data.getLong("at"),
+        serverId = data.getLong("serverId"),
     )
 
     private fun send(what: Int, data: Bundle?) {

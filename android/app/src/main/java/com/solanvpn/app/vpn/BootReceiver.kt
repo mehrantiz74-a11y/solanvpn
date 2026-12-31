@@ -42,7 +42,7 @@ class BootReconnectReceiver : BroadcastReceiver() {
                 val dns = prefs.dnsServers
                 val domains = if (prefs.sanctionedOnly) prefs.routeDomains else emptyList()
                 if (prefs.sanctionedOnly && domains.isEmpty()) return@Thread
-                val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, prefs.allowLan(LanAddress.hotspotUp()), prefs.hotspotPort)
+                val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, prefs.allowLan(LanAddress.hotspotUp()), prefs.hotspotPort, LanAuth.forConfig(context, prefs.hotspotPort))
                 // Read the previous selection before writeDesired replaces the saved connection.
                 val allowed = VpnFiles.bootAllowedApps(context)
                 VpnFiles.writeDesired(context, config, "proxy", server.name, prefs.excluded.toList(), allowed, dns)

@@ -4,19 +4,28 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 
 from fastapi import HTTPException, Request
 
 
 class RateLimiter:
     def __init__(self) -> None:
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = {}
+        self._window = 0.0
+        self._next_sweep = 0.0
         self._lock = threading.Lock()
 
     def _bucket(self, key: str, window_seconds: float) -> deque[float]:
         now = time.monotonic()
-        bucket = self._hits[key]
+        self._window = max(self._window, window_seconds)
+        if now >= self._next_sweep:
+            # Drop keys whose newest hit has expired, so idle keys do not pile up.
+            old = now - self._window
+            for stale in [k for k, v in self._hits.items() if not v or v[-1] <= old]:
+                del self._hits[stale]
+            self._next_sweep = now + 60.0
+        bucket = self._hits.setdefault(key, deque())
         cutoff = now - window_seconds
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()

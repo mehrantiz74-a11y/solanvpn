@@ -383,6 +383,9 @@ object VpnFiles {
         excluded: List<String>,
         allowed: List<String>,
         dns: List<String>,
+        serverId: Long = 0L,
+        autoSelect: Boolean = false,
+        countryFilter: String = "",
     ) {
         val json = JSONObject()
             .put("config", config)
@@ -391,6 +394,9 @@ object VpnFiles {
             .put("excluded", JSONArray(excluded))
             .put("allowed", JSONArray(allowed))
             .put("dns", JSONArray(dns.filter { it.isNotBlank() }))
+            .put("serverId", serverId)
+            .put("autoSelect", autoSelect)
+            .put("countryFilter", countryFilter)
         val blob = KeyVault.cipher(context).encrypt(json.toString().toByteArray())
         File(context.filesDir, "vpn-run.bin").writeBytes(blob)
         File(context.filesDir, "vpn-desired.flag").writeText("1")

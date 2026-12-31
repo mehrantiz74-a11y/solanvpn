@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import guest_label
 from app.codes import new_referral_code, new_subscription_key
 from app.models import Device, User, utcnow
 from app.parsers import normalize_masked_ip
@@ -87,11 +88,26 @@ def account_payload(user: User) -> dict:
     }
 
 
+def is_guest_user(user: User) -> bool:
+    return bool(user.is_guest) or (user.username or "").startswith("guest-")
+
+
+def guest_display_name(user: User | None) -> str:
+    """Panel name of a user: «مهمان N» for guests that have a number, else the username."""
+    if user is None:
+        return ""
+    if user.guest_number and is_guest_user(user):
+        return guest_label(user.guest_number)
+    return user.username or ""
+
+
 def admin_user_payload(user: User) -> dict:
     payload = account_payload(user)
     payload.update(
         {
             "id": user.id,
+            "guest_number": user.guest_number,
+            "display_name": guest_display_name(user) if is_guest_user(user) else (user.username or ""),
             "note": user.note or "",
             "used_bytes": user.used_bytes,
             "traffic_limit_bytes": user.traffic_limit_bytes,
@@ -126,7 +142,8 @@ async def unblock_owned_device(session: AsyncSession, user: User, device: Device
     if await active_device_count(session, user.id) >= max(1, user.max_devices):
         raise HTTPException(status_code=403, detail="سقف مجاز دستگاه‌های این اشتراک تکمیل شده است.")
     device.is_revoked = False
-    device.last_seen = utcnow()
+    # Do not touch last_seen here: an admin (or the user) unblocking a device is not a
+    # visit by that device, and last_seen feeds the panel's last-visit display.
 
 
 async def register_device(

@@ -95,6 +95,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastPhase = VpnPhase.Disconnected
     private var reloading = false
     private var connectWatchStarted = 0L
+    private var lastConnectingMsg = ""
+    private var lastConnectingTitle = ""
+    private var lastConnectWasAuto = false
+    fun wasLastConnectAuto(): Boolean = lastConnectWasAuto
 
     init {
         vpn.bind()
@@ -154,15 +158,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     recordConnectionFailure(status.message)
                 }
                 if (status.phase == VpnPhase.Connecting) {
-                    if (connectWatchStarted == 0L) connectWatchStarted = System.currentTimeMillis()
+                    val progressed = status.message != lastConnectingMsg || status.title != lastConnectingTitle
+                    if (connectWatchStarted == 0L || progressed) {
+                        connectWatchStarted = System.currentTimeMillis()
+                        lastConnectingMsg = status.message
+                        lastConnectingTitle = status.title
+                    }
                 } else {
                     connectWatchStarted = 0L
+                    lastConnectingMsg = ""
+                    lastConnectingTitle = ""
                 }
                 if (status.phase == VpnPhase.Connected) {
                     lastConnectionError = ""
-                    _state.update { it.copy(lastConnected = true) }
+                    val resolvedId = status.serverId
+                    val wasAuto = lastConnectWasAuto
+                    if (wasAuto) lastConnectWasAuto = false
+                    _state.update { state ->
+                        state.copy(
+                            lastConnected = true,
+                            selectedServerId = if (resolvedId > 0L) resolvedId else state.selectedServerId,
+                            info = if (wasAuto && status.title.isNotBlank()) "بهترین سرور انتخاب شد: ${status.title}" else state.info,
+                        )
+                    }
                     viewModelScope.launch(handler) {
-                        prefs.update { it[PrefsStore.Keys.lastConnected] = true }
+                        prefs.update {
+                            it[PrefsStore.Keys.lastConnected] = true
+                            if (resolvedId > 0L) it[PrefsStore.Keys.selectedServer] = resolvedId
+                        }
                         persistRuntime()
                     }
                 }
@@ -790,7 +813,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val dns = selectedDnsServers(current)
             val domains = if (current.sanctionedOnly) current.sites.map { it.domain }.filter { it.isNotBlank() } else emptyList()
-            val config = XrayConfig.proxy(link, dns, domains, current.fragment, current.blockAds, current.lanShareOn(), current.hotspotPort)
+            val config = XrayConfig.proxy(link, dns, domains, current.fragment, current.blockAds, current.lanShareOn(), current.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(getApplication(), current.hotspotPort))
             if (replace) closeSessionForReload()
             sessionKind = mode
             sessionTitle = server.name
@@ -801,7 +824,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
                 it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
             }
-            vpn.connect(config, mode, server.name, current.excluded.toList(), emptyList(), dns, replace)
+            lastConnectWasAuto = false
+            vpn.connect(config, mode, server.name, current.excluded.toList(), emptyList(), dns, replace, serverId = server.id, autoSelect = false)
             WidgetController.refreshAll(getApplication())
             _state.update {
                 it.selectDestinationTab(0).copy(
@@ -826,7 +850,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "این DNS آدرس معتبری ندارد") }
             return
         }
-        val config = XrayConfig.dnsOnly(servers, snap.lanShareOn(), snap.hotspotPort)
+        val config = XrayConfig.dnsOnly(servers, snap.lanShareOn(), snap.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(getApplication(), snap.hotspotPort))
         if (replace) closeSessionForReload()
         sessionKind = "dns"
         sessionTitle = preset.name
@@ -841,58 +865,129 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connectLowest(replace: Boolean = false) {
         if (_state.value.testing) return
+        val snap = _state.value
+        val accountStatus = snap.account?.status.orEmpty()
+        if (com.solanvpn.app.vpn.AccountGuard.shouldDisconnect(accountStatus, false)) {
+            _state.update { it.copy(error = com.solanvpn.app.vpn.AccountGuard.message(accountStatus)) }
+            return
+        }
         viewModelScope.launch(handler) {
-            val servers = _state.value.servers
+            val current = _state.value
+            val servers = current.servers
             if (servers.isEmpty()) {
                 _state.update { it.copy(error = "سروری برای اتصال نیست") }
                 return@launch
             }
-            val cached = _state.value.pings
-            val best = if (cached.values.any { it >= 0 }) {
-                bestRespondingServer(servers, cached)
-            } else {
-                servers.firstOrNull { it.id == _state.value.selectedServerId } ?: servers.firstOrNull()
-            }
-            if (best == null) {
-                _state.update { it.copy(error = "هیچ سروری به تست پینگ پاسخ نداد. بهترین سرور پیدا نشد.") }
+            if (current.sanctionedOnly && current.sites.none { it.domain.isNotBlank() }) {
+                _state.update { it.copy(error = "سایتی برای حالت فقط سایت‌های تحریمی در پنل ثبت نشده است") }
                 return@launch
             }
-            prefs.update {
-                it[PrefsStore.Keys.selectedServer] = best.id
-                it[PrefsStore.Keys.smart] = false
+            val initial = bestRespondingServer(servers, current.pings)
+                ?: servers.firstOrNull { it.id == current.selectedServerId }
+                ?: servers.first()
+            val link = LinkParser.parse(initial.configUri)
+            val dns = selectedDnsServers(current)
+            val domains = if (current.sanctionedOnly) current.sites.map { it.domain }.filter { it.isNotBlank() } else emptyList()
+            val config = if (link != null) {
+                XrayConfig.proxy(link, dns, domains, current.fragment, current.blockAds, current.lanShareOn(), current.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(getApplication(), current.hotspotPort))
+            } else {
+                ""
             }
+            val shouldReplace = replace || tunnelLive()
+            if (shouldReplace) closeSessionForReload()
+            sessionKind = "proxy"
+            sessionTitle = initial.name
+            sessionCountry = initial.countryCode
+            sessionStarted = System.currentTimeMillis()
+            lastConnectWasAuto = true
+            prefs.update {
+                it[PrefsStore.Keys.smart] = false
+                it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
+                it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            }
+            vpn.connect(
+                config = config,
+                mode = "proxy",
+                title = initial.name,
+                excluded = current.excluded.toList(),
+                allowed = emptyList(),
+                dns = dns,
+                replace = shouldReplace,
+                serverId = initial.id,
+                autoSelect = true,
+                countryFilter = "",
+            )
+            WidgetController.refreshAll(getApplication())
             _state.update {
-                it.copy(
-                    selectedServerId = best.id,
+                it.selectDestinationTab(0).copy(
                     smart = false,
-                    info = "بهترین سرور انتخاب شد: ${best.name}",
+                    info = com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
+                    error = null,
                 )
             }
-            connectSelected("proxy", replace = replace || tunnelLive())
         }
     }
 
     fun connectCountryFastest(code: String) {
-        val group = _state.value.servers.filter {
-            com.solanvpn.app.util.normalizeCountryCode(it.countryCode) == com.solanvpn.app.util.normalizeCountryCode(code)
+        val snap = _state.value
+        val accountStatus = snap.account?.status.orEmpty()
+        if (com.solanvpn.app.vpn.AccountGuard.shouldDisconnect(accountStatus, false)) {
+            _state.update { it.copy(error = com.solanvpn.app.vpn.AccountGuard.message(accountStatus)) }
+            return
+        }
+        val normalized = com.solanvpn.app.util.normalizeCountryCode(code)
+        val group = snap.servers.filter {
+            com.solanvpn.app.util.normalizeCountryCode(it.countryCode) == normalized
         }
         if (group.isEmpty()) {
             _state.update { it.copy(error = "سروری برای این کشور نیست") }
             return
         }
         viewModelScope.launch(handler) {
-            val cached = _state.value.pings
-            val best = if (group.any { (cached[it.id] ?: -1) >= 0 }) {
-                bestRespondingServer(group, cached)
-            } else {
-                group.firstOrNull()
-            }
-            if (best == null) {
-                _state.update { it.copy(error = "هیچ سروری در این کشور به تست پینگ پاسخ نداد") }
+            val current = _state.value
+            if (current.sanctionedOnly && current.sites.none { it.domain.isNotBlank() }) {
+                _state.update { it.copy(error = "سایتی برای حالت فقط سایت‌های تحریمی در پنل ثبت نشده است") }
                 return@launch
             }
-            selectServerNow(best.id)
-            connectSelected("proxy", replace = tunnelLive())
+            val initial = bestRespondingServer(group, current.pings) ?: group.first()
+            val link = LinkParser.parse(initial.configUri)
+            val dns = selectedDnsServers(current)
+            val domains = if (current.sanctionedOnly) current.sites.map { it.domain }.filter { it.isNotBlank() } else emptyList()
+            val config = if (link != null) {
+                XrayConfig.proxy(link, dns, domains, current.fragment, current.blockAds, current.lanShareOn(), current.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(getApplication(), current.hotspotPort))
+            } else {
+                ""
+            }
+            val shouldReplace = tunnelLive()
+            if (shouldReplace) closeSessionForReload()
+            sessionKind = "proxy"
+            sessionTitle = initial.name
+            sessionCountry = initial.countryCode
+            sessionStarted = System.currentTimeMillis()
+            lastConnectWasAuto = true
+            prefs.update {
+                it[PrefsStore.Keys.dnsServers] = dns.joinToString(",")
+                it[PrefsStore.Keys.routeDomains] = current.sites.map { site -> site.domain }.filter { domain -> domain.isNotBlank() }.joinToString(",")
+            }
+            vpn.connect(
+                config = config,
+                mode = "proxy",
+                title = initial.name,
+                excluded = current.excluded.toList(),
+                allowed = emptyList(),
+                dns = dns,
+                replace = shouldReplace,
+                serverId = initial.id,
+                autoSelect = true,
+                countryFilter = normalized,
+            )
+            WidgetController.refreshAll(getApplication())
+            _state.update {
+                it.selectDestinationTab(0).copy(
+                    info = com.solanvpn.app.vpn.BestLocationPolicy.MSG_TESTING,
+                    error = null,
+                )
+            }
         }
     }
 

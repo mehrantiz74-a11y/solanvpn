@@ -50,6 +50,54 @@
     .dl-status { color:var(--green); font-size:13px; min-height:1.2em; margin:8px 0 0; }
     @media (max-width:800px) { .dl-card .row button, .dl-card .row a.dl-btn { flex:1 1 140px; text-align:center; } .dl-url { font-size:12px; } }
     .err { color:#ffb4c0; min-height:1.2em; }
+    .nav-badge { display:inline-block; min-width:22px; margin-right:6px; padding:1px 7px; border-radius:999px; background:#149E78; color:#fff; font-size:12px; font-weight:700; text-align:center; vertical-align:middle; }
+    .nav-badge.zero { background:#22284a; color:var(--muted); }
+    .online-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+    .online-head h2 { margin:0; }
+    .online-count { display:inline-flex; align-items:center; gap:8px; background:rgba(46,230,166,.12); border:1px solid rgba(46,230,166,.45); color:var(--green); border-radius:999px; padding:6px 14px; font-weight:700; font-size:15px; }
+    .online-dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--green); box-shadow:0 0 0 0 rgba(46,230,166,.7); animation:onlinePulse 1.8s infinite; flex:0 0 auto; }
+    @keyframes onlinePulse { 0% { box-shadow:0 0 0 0 rgba(46,230,166,.7); } 70% { box-shadow:0 0 0 8px rgba(46,230,166,0); } 100% { box-shadow:0 0 0 0 rgba(46,230,166,0); } }
+    .online-note { color:var(--muted); font-size:12px; margin:0 0 12px; line-height:1.9; }
+    .online-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:10px; }
+    .online-item { background:rgba(21,26,46,.86); border:1px solid rgba(46,230,166,.35); border-radius:16px; padding:12px 14px; }
+    .online-item .oi-top { display:flex; align-items:center; gap:8px; font-weight:700; font-size:16px; }
+    .online-item .oi-top .guest { color:#A78BFA; }
+    .online-item .oi-row { color:var(--muted); font-size:13px; margin-top:5px; }
+    .online-item .oi-row b { color:var(--text); font-weight:500; }
+    .online-empty { text-align:center; color:var(--muted); padding:26px 10px; }
+    .online-updated { color:var(--muted); font-size:12px; margin-top:10px; }
+    .user-online-dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--green); margin-left:6px; vertical-align:middle; box-shadow:0 0 6px rgba(46,230,166,.8); }
+    @media (max-width:800px) { .online-list { grid-template-columns:1fr; } }
+    #users, #devices { min-width:0; max-width:100%; }
+    .responsive-table { max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    .last-visit { display:flex; flex-direction:column; align-items:flex-start; gap:3px; min-width:90px; }
+    .last-visit button { background:transparent; border:0; padding:0; margin:0; color:inherit; font:inherit; text-align:right; cursor:pointer; white-space:nowrap; text-decoration:underline dotted rgba(169,176,199,.65); text-underline-offset:4px; }
+    .last-visit .lv-online { color:var(--green); font-weight:700; text-decoration:none; }
+    .last-visit .lv-never, .lv-never { color:var(--muted); }
+    .last-visit .lv-full { color:var(--muted); font-size:12px; line-height:1.8; overflow-wrap:anywhere; }
+    .user-name { overflow-wrap:anywhere; }
+    .cell-value { display:block; min-width:0; }
+    #users > .card, #devices > .card { max-width:100%; overflow-x:auto; }
+    @media (max-width:800px) { .responsive-table .cell-value { text-align:left; flex:1 1 auto; } }
+    @media (max-width:800px) {
+      .layout main { min-width:0; width:100%; padding:12px; }
+      [data-view="users"], [data-view="devices"] { min-width:0; max-width:100%; }
+      [data-view="users"] .grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      #users .responsive-table, #devices .responsive-table { background:transparent; border:0; padding:0; overflow:visible; }
+      #users .responsive-table > table, #devices .responsive-table > table { display:block; width:100%; }
+      #users .responsive-table > table > tr:first-child, #devices .responsive-table > table > tr:first-child { display:none; }
+      #users .responsive-table > table > tr, #devices .responsive-table > table > tr { display:block; background:rgba(21,26,46,.86); border:1px solid var(--line); border-radius:16px; padding:6px 12px; margin-bottom:12px; }
+      #users .responsive-table td, #devices .responsive-table td { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; padding:8px 0; min-width:0; overflow-wrap:anywhere; word-break:break-word; }
+      #users .responsive-table tr > td:last-child, #devices .responsive-table tr > td:last-child { border-bottom:0; }
+      #users .responsive-table td[data-label]:not([data-label=""])::before, #devices .responsive-table td[data-label]:not([data-label=""])::before { content:attr(data-label); flex:0 0 auto; color:var(--muted); word-break:normal; overflow-wrap:normal; }
+      #users .responsive-table td:first-child, #devices .responsive-table td:first-child { font-weight:700; font-size:14px; }
+      #users .responsive-table td:last-child, #devices .responsive-table td:last-child { display:block; }
+      #users .responsive-table .row, #devices .responsive-table .row { margin-top:2px; }
+      #users .responsive-table .row button, #devices .responsive-table .row button { padding:8px 10px; font-size:12px; }
+      #users .last-visit, #devices .last-visit { align-items:flex-end; text-align:left; min-width:0; }
+      #users .last-visit .lv-full, #devices .last-visit .lv-full { text-align:left; }
+    }
+    @media (max-width:380px) { [data-view="users"] .grid { grid-template-columns:minmax(0,1fr); } }
     @media (max-width:800px) { .layout { display:block; } nav { width:auto; display:flex; gap:6px; overflow:auto; border-left:0; } nav button { width:auto; white-space:nowrap; } }
   </style>
 </head>
@@ -73,6 +121,7 @@
   <div id="app" class="layout hidden">
     <nav>
       <button data-page="dash" class="active">داشبورد</button>
+      <button data-page="online">کاربران آنلاین <span class="nav-badge zero" id="online-badge">۰</span></button>
       <button data-page="users">کاربران</button>
       <button data-page="servers">سرورها</button>
       <button data-page="devices">دستگاه‌ها</button>
@@ -104,6 +153,15 @@
         <p class="dl-status" id="dl-status" aria-live="polite"></p>
       </section>
       <section data-view="dash"><h2>داشبورد</h2><div class="grid" id="stats"></div></section>
+      <section data-view="online" class="hidden">
+        <div class="online-head">
+          <h2>کاربران آنلاین</h2>
+          <span class="online-count"><span class="online-dot"></span><span id="online-count-text">آنلاین: ۰</span></span>
+        </div>
+        <p class="online-note">کاربرانی که همین الان به وی‌پی‌ان وصل هستند. فهرست هر ۱۵ ثانیه خودکار به‌روز می‌شود. کاربری که اتصال را قطع کند، حداکثر حدود ۲ تا ۳ دقیقه بعد از این فهرست حذف می‌شود.</p>
+        <div id="online-list" class="online-list"></div>
+        <p class="online-updated" id="online-updated"></p>
+      </section>
       <section data-view="users" class="hidden">
         <h2>کاربران</h2>
         <form class="card" id="user-form">
@@ -291,11 +349,199 @@
         box.appendChild(c);
       });
     }
+    const faDigits = (v) => String(v).replace(/[0-9]/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
+    let onlineUserIds = new Set();
+    function agoText(sec) {
+      if (sec == null) return "—";
+      if (sec < 60) return faDigits(sec) + " ثانیه پیش";
+      const m = Math.floor(sec / 60);
+      if (m < 60) return faDigits(m) + " دقیقه پیش";
+      return faDigits(Math.floor(m / 60)) + " ساعت پیش";
+    }
+    function setOnlineBadge(n) {
+      const b = $("online-badge");
+      if (!b) return;
+      b.textContent = faDigits(n);
+      b.classList.toggle("zero", !n);
+    }
+    async function fetchOnline() {
+      const data = await api("/api/v1/admin/online");
+      onlineUserIds = new Set(data.online_user_ids || []);
+      onlineDeviceIds = new Set((data.online || []).map((o) => o.device_row_id));
+      setOnlineBadge(data.count || 0);
+      return data;
+    }
+    async function showOnline() {
+      const data = await fetchOnline();
+      const box = $("online-list");
+      box.innerHTML = "";
+      $("online-count-text").textContent = "آنلاین: " + faDigits(data.count || 0);
+      const items = data.online || [];
+      if (!items.length) {
+        box.appendChild(el("div", "card online-empty", "الان هیچ کاربری به وی‌پی‌ان وصل نیست."));
+      }
+      items.forEach((o) => {
+        const card = el("div", "online-item");
+        const top = el("div", "oi-top");
+        top.appendChild(el("span", "online-dot"));
+        top.appendChild(el("span", o.is_guest ? "guest" : "", o.display_name || o.username || "مهمان"));
+        card.appendChild(top);
+        const model = el("div", "oi-row");
+        model.appendChild(document.createTextNode("گوشی: "));
+        model.appendChild(el("b", "", (o.device_model || "نامشخص") + (o.os_version ? " · اندروید " + faDigits(o.os_version) : "")));
+        card.appendChild(model);
+        const ver = el("div", "oi-row");
+        ver.appendChild(document.createTextNode("نسخهٔ اپ: "));
+        ver.appendChild(el("b", "", o.app_version ? faDigits(o.app_version) : "نامشخص"));
+        card.appendChild(ver);
+        if (o.server) {
+          const srv = el("div", "oi-row");
+          srv.appendChild(document.createTextNode("سرور: "));
+          srv.appendChild(el("b", "", o.server));
+          card.appendChild(srv);
+        }
+        const ago = el("div", "oi-row");
+        ago.appendChild(document.createTextNode("آخرین فعالیت: "));
+        ago.appendChild(el("b", "", agoText(o.seconds_ago)));
+        card.appendChild(ago);
+        box.appendChild(card);
+      });
+      const t = new Date();
+      $("online-updated").textContent = "آخرین به‌روزرسانی: " + t.toLocaleTimeString("fa-IR");
+    }
+    let onlineDeviceIds = new Set();
+    function tehranDay(ms) {
+      return Math.floor((ms + 210 * 60000) / 86400000);
+    }
+    function relativeVisit(ms, nowMs) {
+      const sec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+      if (sec < 60) return "چند لحظه پیش";
+      if (sec < 3600) return faDigits(Math.floor(sec / 60)) + " دقیقه پیش";
+      if (sec < 86400) return faDigits(Math.floor(sec / 3600)) + " ساعت پیش";
+      const days = tehranDay(nowMs) - tehranDay(ms);
+      if (days <= 1) return "دیروز";
+      return faDigits(days) + " روز پیش";
+    }
+    function renderLastVisit(box) {
+      const btn = box.querySelector("button");
+      if (!btn) return;
+      const uid = Number(box.dataset.userId);
+      const online = box.dataset.deviceId
+        ? onlineDeviceIds.has(Number(box.dataset.deviceId))
+        : onlineUserIds.has(uid);
+      if (online) {
+        btn.textContent = "آنلاین";
+        btn.classList.add("lv-online");
+      } else {
+        btn.classList.remove("lv-online");
+        const elapsed = Date.now() - Number(box.dataset.fetched);
+        const nowMs = Number(box.dataset.seen) + Number(box.dataset.seconds) * 1000 + elapsed;
+        btn.textContent = relativeVisit(Number(box.dataset.seen), nowMs);
+      }
+    }
+    function lastVisit(record, device) {
+      const box = el("div", "last-visit");
+      box.dataset.userId = String(device ? record.user_id : record.id);
+      if (device) box.dataset.deviceId = String(record.id);
+      if (!record.last_visit) {
+        box.appendChild(el("span", "lv-never", "هرگز"));
+        return box;
+      }
+      box.dataset.seen = String(Date.parse(record.last_visit));
+      box.dataset.seconds = String(record.last_visit_seconds || 0);
+      box.dataset.fetched = String(Date.now());
+      const btn = el("button", "", "");
+      btn.type = "button";
+      btn.title = record.last_visit_full || "";
+      btn.setAttribute("aria-label", "آخرین بازدید: " + (record.last_visit_full || ""));
+      btn.setAttribute("aria-expanded", "false");
+      const full = el("span", "lv-full hidden", record.last_visit_full || "");
+      btn.onclick = () => {
+        const open = full.classList.toggle("hidden") === false;
+        btn.setAttribute("aria-expanded", String(open));
+      };
+      box.append(btn, full);
+      renderLastVisit(box);
+      return box;
+    }
+    function updateLastVisits() {
+      document.querySelectorAll(".last-visit").forEach(renderLastVisit);
+    }
+    function responsiveTable(wrap, headers) {
+      wrap.classList.add("responsive-table");
+      Array.from(wrap.querySelectorAll("tr")).slice(1).forEach((tr) => {
+        Array.from(tr.children).forEach((td, i) => {
+          if (headers[i]) {
+            td.dataset.label = headers[i];
+            // Wrap cell content so a flexible mobile row keeps the label separate.
+            const value = el("span", "cell-value");
+            while (td.firstChild) value.appendChild(td.firstChild);
+            td.appendChild(value);
+          }
+        });
+      });
+      return wrap;
+    }
+    async function refreshLastVisits() {
+      const usersVisible = !document.querySelector('[data-view="users"]').classList.contains("hidden");
+      const devicesVisible = !document.querySelector('[data-view="devices"]').classList.contains("hidden");
+      if (usersVisible) {
+        const data = await api("/api/v1/admin/users");
+        const byId = new Map(data.users.map((u) => [String(u.id), u]));
+        document.querySelectorAll("#users .last-visit").forEach((box) => {
+          const u = byId.get(box.dataset.userId);
+          if (u) replaceLastVisit(box, lastVisit(u, false));
+        });
+      } else if (devicesVisible) {
+        const data = await api("/api/v1/admin/devices");
+        setDevicesOnline(data.devices);
+        const byId = new Map(data.devices.map((d) => [String(d.id), d]));
+        document.querySelectorAll("#devices .last-visit").forEach((box) => {
+          const d = byId.get(box.dataset.deviceId);
+          if (d) replaceLastVisit(box, lastVisit(d, true));
+        });
+      }
+      updateLastVisits();
+    }
+    function replaceLastVisit(oldBox, newBox) {
+      const oldFull = oldBox.querySelector(".lv-full");
+      const newFull = newBox.querySelector(".lv-full");
+      if (oldFull && newFull && !oldFull.classList.contains("hidden")) {
+        newFull.classList.remove("hidden");
+        newBox.querySelector("button").setAttribute("aria-expanded", "true");
+      }
+      oldBox.replaceWith(newBox);
+    }
+    function setDevicesOnline(devices) {
+      onlineDeviceIds = new Set(devices.filter((d) => d.is_online).map((d) => d.id));
+    }
+    async function refreshOnlineBadge() {
+      if (!token || $("app").classList.contains("hidden")) return;
+      try {
+        const onlineVisible = !document.querySelector('[data-view="online"]').classList.contains("hidden");
+        if (onlineVisible) { await showOnline(); return; }
+        await fetchOnline();
+        const usersVisible = !document.querySelector('[data-view="users"]').classList.contains("hidden");
+        if (usersVisible) {
+          document.querySelectorAll("#users tr[data-user-id]").forEach((tr) => {
+            const cell = tr.firstElementChild;
+            const has = !!cell.querySelector(".user-online-dot");
+            const want = onlineUserIds.has(Number(tr.dataset.userId));
+            if (want && !has) { const d = el("span", "user-online-dot"); d.title = "آنلاین"; const name = cell.querySelector(".user-name") || cell; name.insertBefore(d, name.firstChild); }
+            if (!want && has) cell.querySelector(".user-online-dot").remove();
+          });
+        }
+        await refreshLastVisits();
+      } catch (e) { /* ignore transient errors */ }
+    }
+    setInterval(refreshOnlineBadge, 15000);
     async function showUsers() {
       const data = await api("/api/v1/admin/users");
+      try { await fetchOnline(); } catch (e) { onlineUserIds = new Set(); }
       const box = $("users");
       box.innerHTML = "";
-      box.appendChild(table(["کاربر", "وضعیت", "روز", "حجم", "دستگاه", "کلید", "معرف", ""], data.users.map((u) => {
+      const userHeaders = ["کاربر", "آخرین بازدید", "وضعیت", "روز", "حجم", "دستگاه", "کلید", "معرف", ""];
+      const usersTable = table(userHeaders, data.users.map((u) => {
         const del = el("button", "danger", "حذف");
         del.onclick = async () => { if (confirm("حذف شود؟")) { await api("/api/v1/admin/users/" + u.id, { method: "DELETE" }); showUsers(); } };
         const reset = el("button", "ghost", "صفر کردن حجم");
@@ -305,8 +551,13 @@
         const actions = el("div", "row");
         actions.append(reset, unbind, del);
         const slots = String(u.bound_devices ?? 0) + "/" + String(u.max_devices ?? 1);
-        return [u.username, u.status, u.remaining_days, u.remaining_label, slots, u.subscription_key, u.referral_code, actions];
-      })));
+        const name = el("span", "user-name");
+        if (onlineUserIds.has(u.id)) { const d = el("span", "user-online-dot"); d.title = "آنلاین"; name.appendChild(d); }
+        name.appendChild(document.createTextNode(u.display_name || u.username));
+        return [name, lastVisit(u, false), u.status, u.remaining_days, u.remaining_label, slots, u.subscription_key, u.referral_code, actions];
+      }));
+      Array.from(usersTable.querySelectorAll("tr")).slice(1).forEach((tr, i) => { tr.dataset.userId = String(data.users[i].id); });
+      box.appendChild(responsiveTable(usersTable, userHeaders));
     }
     async function showServers() {
       const data = await api("/api/v1/admin/servers");
@@ -389,10 +640,12 @@
     }
     async function showDevices() {
       const data = await api("/api/v1/admin/devices");
+      setDevicesOnline(data.devices);
       const box = $("devices");
       box.innerHTML = "";
       $("devices-err").textContent = "";
-      box.appendChild(table(["کاربر", "مدل", "حجم مگ", "وضعیت", ""], data.devices.map((d) => {
+      const deviceHeaders = ["کاربر", "آخرین بازدید", "مدل", "حجم مگ", "وضعیت", ""];
+      box.appendChild(responsiveTable(table(deviceHeaders, data.devices.map((d) => {
         const actions = el("div", "row");
         if (d.is_revoked) {
           const unblock = el("button", "ok", "رفع مسدودیت");
@@ -415,8 +668,8 @@
           };
           actions.appendChild(kick);
         }
-        return [d.username, d.device_model, d.used_mb, d.is_revoked ? "مسدود" : "فعال", actions];
-      })));
+        return [d.username, lastVisit(d, true), d.device_model, d.used_mb, d.is_revoked ? "مسدود" : "فعال", actions];
+      })), deviceHeaders));
       const codes = await api("/api/v1/admin/link-codes");
       if (codes.codes && codes.codes.length) {
         box.appendChild(el("h3", "", "کدهای اتصال ۸ رقمی"));
@@ -610,7 +863,7 @@
         logout();
       } catch (err) { $("backup-restore-err").textContent = err.message; }
     };
-    const pages = { dash: showDash, users: showUsers, servers: showServers, devices: showDevices, news: showNews, faq: showFaq, support: showSupport, reports: showReports, dns: showDns, settings: showSettings, backup: showBackup };
+    const pages = { dash: showDash, online: showOnline, users: showUsers, servers: showServers, devices: showDevices, news: showNews, faq: showFaq, support: showSupport, reports: showReports, dns: showDns, settings: showSettings, backup: showBackup };
     async function openPage(name) {
       document.querySelectorAll("[data-view]").forEach((n) => n.classList.toggle("hidden", n.dataset.view !== name));
       document.querySelectorAll("nav button[data-page]").forEach((n) => n.classList.toggle("active", n.dataset.page === name));
@@ -627,6 +880,7 @@
         $("login").classList.add("hidden");
         $("app").classList.remove("hidden");
         openPage("dash");
+        refreshOnlineBadge();
       } catch (e) { $("login-err").textContent = e.message; }
     };
     function formJson(form) {
@@ -764,7 +1018,7 @@
         doCopy(text, $("dl-copy-msg"), "متن آماده برای مشتری کپی شد.");
       };
     })();
-    if (token) { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); openPage("dash"); }
+    if (token) { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); openPage("dash"); refreshOnlineBadge(); }
   </script>
 </body>
 </html>

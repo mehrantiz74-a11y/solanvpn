@@ -8,6 +8,7 @@ from pathlib import Path
 
 APK_PATH = Path("/var/www/solanvpn-dl/SolanVPN-universal.apk")
 APK_URL = "https://solan.mehransrv.ir/download/SolanVPN-universal.apk"
+ARM64_NAME = "SolanVPN-arm64.apk"
 
 _cache: dict = {"key": None, "info": None}
 
@@ -70,18 +71,22 @@ def _fa(text: str) -> str:
 
 def apk_info() -> dict:
     info = {"url": APK_URL, "version_name": "", "version_code": "", "size_bytes": 0, "size_mb": "", "version_name_fa": "", "size_mb_fa": "", "available": False}
+    path = APK_PATH
+    if not path.is_file():
+        path = APK_PATH.with_name(ARM64_NAME)
     try:
-        st = APK_PATH.stat()
+        st = path.stat()
     except OSError:
         return info
-    key = (st.st_mtime_ns, st.st_size)
+    info["url"] = APK_URL.rsplit("/", 1)[0] + "/" + path.name
+    key = (str(path), st.st_mtime_ns, st.st_size)
     if _cache["key"] == key and _cache["info"]:
         return _cache["info"]
     info["size_bytes"] = st.st_size
     info["size_mb"] = f"{st.st_size / 1_000_000:.1f}"
     info["available"] = True
     try:
-        with zipfile.ZipFile(APK_PATH) as z:
+        with zipfile.ZipFile(path) as z:
             attrs = _manifest_attrs(z.read("AndroidManifest.xml"))
         info["version_name"] = str(attrs.get("versionName", "") or "")
         info["version_code"] = str(attrs.get("versionCode", "") or "")

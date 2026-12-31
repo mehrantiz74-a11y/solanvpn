@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import secrets
 from datetime import timedelta
 
@@ -22,7 +24,7 @@ from app.account import (
     require_device_model,
     unblock_owned_device,
 )
-from app.database import begin_immediate
+from app.database import begin_immediate, guest_label
 from app.deps import current_user, get_session, guest_days, guest_enabled, guest_quota_gb
 from app.models import Announcement, Device, Faq, GuestDeviceGrant, Server, User, UserReport, utcnow
 from app.ratelimit import client_ip, enforce_rate_limit, release_login_attempt, reserve_login_attempt
@@ -61,6 +63,7 @@ async def submit_report(body: ReportIn, request: Request, session: AsyncSession 
     logs = sanitize_report_text(body.logs, 20000)
     if not summary and not logs:
         raise HTTPException(status_code=400, detail="گزارش خالی است")
+    username = sanitize_report_text(body.username, 64)
     row = UserReport(
         report_type=kind,
         summary=summary or logs[:180],
@@ -68,7 +71,7 @@ async def submit_report(body: ReportIn, request: Request, session: AsyncSession 
         device_model=sanitize_report_text(body.device_model, 128),
         android_version=sanitize_report_text(body.android_version, 32),
         app_version=sanitize_report_text(body.app_version, 32),
-        username=sanitize_report_text(body.username, 64),
+        username=await _report_username(session, username),
         created_at=utcnow(),
     )
     session.add(row)
@@ -84,9 +87,11 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
     ip_key = f"mobile-login-ip:{ip}"
     reserve_login_attempt(request, [(pair_key, 10), (ip_key, 30)])
     user = await session.scalar(select(User).where(User.username == username))
-    if user is None or user.is_guest or not verify_password(body.password, user.password_hash):
+    if user is None or user.is_guest or not await asyncio.to_thread(verify_password, body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="نام کاربری یا رمز عبور نادرست است")
     release_login_attempt(request, [pair_key, ip_key])
+    await begin_immediate(session)
+    await session.refresh(user)
     await ensure_identity(session, user)
     await apply_referral(session, user, body.referral_code)
     device = await register_device(
@@ -104,6 +109,38 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
     }
 
 
+async def _next_guest_number(session: AsyncSession) -> int:
+    """Next free guest number. Call only while holding the BEGIN IMMEDIATE writer lock."""
+    highest_numbered = await session.scalar(select(func.max(User.guest_number)))
+    # Guests created before numbering existed but not yet numbered (should not happen
+    # after startup migration) still occupy a slot in creation order.
+    unnumbered = await session.scalar(
+        select(func.count()).select_from(User).where(
+            User.guest_number.is_(None),
+            (User.is_guest.is_(True)) | (User.username.like("guest-%")),
+        )
+    )
+    candidate = int(highest_numbered or 0) + int(unnumbered or 0) + 1
+    while True:
+        taken_name = await session.scalar(select(User.id).where(User.username == guest_label(candidate)))
+        taken_number = await session.scalar(select(User.id).where(User.guest_number == candidate))
+        if taken_name is None and taken_number is None:
+            return candidate
+        candidate += 1
+
+
+async def _report_username(session: AsyncSession, username: str) -> str:
+    """Reports carry the username the phone knows. Older guest phones still send
+    guest-<fingerprint>; store «مهمان N» instead so the panel shows the guest number.
+    The stored report is display-only and is never sent back to the app."""
+    if not username.startswith("guest-"):
+        return username
+    user = await session.scalar(select(User).where(User.username == username))
+    if user is not None and user.guest_number:
+        return guest_label(user.guest_number)
+    return username
+
+
 @router.post("/auth/guest")
 async def guest(body: GuestIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     enforce_rate_limit(request, "mobile-guest", 10)
@@ -111,13 +148,25 @@ async def guest(body: GuestIn, request: Request, session: AsyncSession = Depends
         raise HTTPException(status_code=403, detail="ورود مهمان غیرفعال است")
     fingerprint = binding_id(body.device_fingerprint, body.device_id)
     model = require_device_model(body.device_model)
+    # bcrypt takes ~270 ms. Compute the throwaway guest password BEFORE taking the
+    # SQLite writer lock so heartbeats and logins are not blocked while it runs.
+    # It is only used when this device has no guest yet; that is checked under the lock.
+    new_guest_password_hash = await asyncio.to_thread(hash_password, 
+        secrets.token_urlsafe(24), request.app.state.settings.bcrypt_rounds
+    )
+    await begin_immediate(session)
     grant = await session.scalar(select(GuestDeviceGrant).where(GuestDeviceGrant.device_fingerprint == fingerprint))
     if grant is None:
         quota_gb = await guest_quota_gb(session)
         days = await guest_days(session)
+        # Sequential guest name «مهمان ۱», «مهمان ۲», ... The writer lock taken by
+        # begin_immediate() above serializes concurrent guest registrations, and the
+        # unique indexes on users.username / users.guest_number are the last guard.
+        guest_number = await _next_guest_number(session)
         user = User(
-            username=("guest-" + fingerprint)[:64],
-            password_hash=hash_password(secrets.token_urlsafe(24), request.app.state.settings.bcrypt_rounds),
+            username=guest_label(guest_number),
+            guest_number=guest_number,
+            password_hash=new_guest_password_hash,
             expires_at=utcnow() + timedelta(days=days),
             traffic_limit_bytes=int(quota_gb * (1024 ** 3)),
             used_bytes=0,
@@ -225,6 +274,7 @@ async def unblock_own_device(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
+    await begin_immediate(session)
     row = await _owned_device(session, user, device_id)
     await unblock_owned_device(session, user, row)
     return {"ok": True, "device": _device_out(row)}
@@ -258,6 +308,12 @@ async def heartbeat(
     # A report minted before the latest traffic reset must not recharge old lifetime bytes,
     # even if it arrives after the client has already restarted its counters.
     added = 0 if stale_epoch else apply_traffic_delta(device, user, body.upload_bytes, body.download_bytes)
+    # Presence: every heartbeat marks the device as seen; traffic growth means the
+    # VPN tunnel is actually carrying data (the UI also heartbeats while disconnected).
+    beat_at = utcnow()
+    device.last_heartbeat_at = beat_at
+    if added > 0:
+        device.last_traffic_at = beat_at
     if added:
         await session.execute(
             update(User)

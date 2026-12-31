@@ -123,10 +123,18 @@ def test_admin_update_without_password_keeps_existing_sessions(client, changes):
 def test_other_login_methods_work_after_admin_password_change(client):
     user = _create(client, "alternate-login-user")
     # Change the password even before any device has signed in.
-    _update(client, user, {"password": "new-pass"})
-    key_login = client.post(
+    changed = _update(client, user, {"password": "new-pass"})
+    # The old subscription key is retired by the password change...
+    old_key_login = client.post(
         "/api/v1/auth/key",
         json={"subscription_key": user["subscription_key"], "device_fingerprint": "key-phone", "device_model": "Phone"},
+    )
+    assert old_key_login.status_code == 401, old_key_login.text
+    # ...and the newly issued key still works.
+    assert changed["subscription_key"] and changed["subscription_key"] != user["subscription_key"]
+    key_login = client.post(
+        "/api/v1/auth/key",
+        json={"subscription_key": changed["subscription_key"], "device_fingerprint": "key-phone", "device_model": "Phone"},
     )
     assert key_login.status_code == 200, key_login.text
     key_headers = {"Authorization": "Bearer " + key_login.json()["access_token"]}

@@ -22,6 +22,7 @@ from app.account import (
 )
 from app.links import normalize_support_url
 from app.codes import new_link_code
+from app.database import begin_immediate
 from app.deps import current_user, get_session, guest_enabled
 from app.ratelimit import enforce_rate_limit
 from app.models import (
@@ -86,6 +87,7 @@ async def bootstrap(request: Request, session: AsyncSession = Depends(get_sessio
 async def login_key(body: KeyLoginIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     enforce_rate_limit(request, "subscription-key", 12)
     key = body.subscription_key.strip().upper()
+    await begin_immediate(session)
     user = await session.scalar(select(User).where(User.subscription_key == key))
     if user is None or user.is_guest:
         raise HTTPException(status_code=401, detail="کلید اشتراک معتبر نیست")
@@ -112,6 +114,7 @@ async def login_link(body: LinkLoginIn, request: Request, session: AsyncSession 
     code = body.code.strip()
     if not code.isdigit() or len(code) != 8:
         raise HTTPException(status_code=400, detail="کد اتصال باید ۸ رقم باشد")
+    await begin_immediate(session)
     row = await session.scalar(select(DeviceLinkCode).where(DeviceLinkCode.code == code))
     if row is None or row.used_at is not None or row.expires_at <= utcnow():
         raise HTTPException(status_code=400, detail="کد اتصال معتبر نیست یا منقضی شده است")

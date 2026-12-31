@@ -13,7 +13,10 @@ object HotspotShare {
         return "WIFI:T:$type;S:${escape(ssid)};P:${escape(password)};;"
     }
 
-    fun telegramPayload(ip: String, port: Int): String = "tg://socks?server=$ip&port=$port"
+    fun telegramPayload(ip: String, port: Int, password: String = ""): String {
+        val auth = if (password.isEmpty()) "" else "&user=${LanAuth.USER}&pass=$password"
+        return "tg://socks?server=$ip&port=$port$auth"
+    }
 
     fun escape(value: String): String = buildString(value.length) {
         value.forEach { ch ->

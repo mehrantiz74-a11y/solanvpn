@@ -150,26 +150,11 @@ object WidgetController {
             openForPermission(context, "auto")
             return
         }
-        val tester = PingTester()
-        val pings = mutableMapOf<Long, Int>()
-        runBlocking {
-            tester.pingAll(servers.map { PingTarget(it.id, it.host, if (it.port > 0) it.port else 443) }) { id, result ->
-                pings[id] = result.ms
-            }
-        }
-        val best = servers.mapNotNull { node -> pings[node.id]?.takeIf { it >= 0 }?.let { node to it } }.minByOrNull { it.second }?.first
-            ?: return
-        runBlocking {
-            PrefsStore(context).update {
-                it[PrefsStore.Keys.selectedServer] = best.id
-                it[PrefsStore.Keys.smart] = false
-            }
-        }
         val live = snapshot(context).phase == VpnPhase.Connected || snapshot(context).phase == VpnPhase.Connecting
-        connectSelected(context, replace = live)
+        connectSelected(context, replace = live, autoSelect = true)
     }
 
-    fun connectSelected(context: Context, replace: Boolean) {
+    fun connectSelected(context: Context, replace: Boolean, autoSelect: Boolean = false) {
         val prefs = runBlocking { PrefsStore(context).flow.first() }
         val session = CacheStore(context).load() ?: return
         val server = session.servers.firstOrNull { it.id == prefs.selectedServer } ?: session.servers.firstOrNull() ?: return
@@ -177,8 +162,8 @@ object WidgetController {
         val dns = prefs.dnsServers
         val domains = if (prefs.sanctionedOnly) prefs.routeDomains else emptyList()
         if (prefs.sanctionedOnly && domains.isEmpty()) return
-        val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, prefs.allowLan(com.solanvpn.app.vpn.LanAddress.hotspotUp()), prefs.hotspotPort)
-        VpnFiles.writeDesired(context, config, "proxy", server.name, prefs.excluded.toList(), emptyList(), dns)
+        val config = XrayConfig.proxy(link, dns, domains, prefs.fragment, prefs.blockAds, prefs.allowLan(com.solanvpn.app.vpn.LanAddress.hotspotUp()), prefs.hotspotPort, com.solanvpn.app.vpn.LanAuth.forConfig(context, prefs.hotspotPort))
+        VpnFiles.writeDesired(context, config, "proxy", server.name, prefs.excluded.toList(), emptyList(), dns, serverId = server.id, autoSelect = autoSelect)
         val start = Intent().setClassName(context, VpnBridge.SERVICE)
         if (replace) start.action = com.solanvpn.app.vpn.SolanVpnService.ACTION_CONNECT
         try {

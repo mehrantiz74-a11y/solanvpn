@@ -119,8 +119,10 @@ object UsageFlush {
                 trafficResetEpoch = counters.epoch,
             )
             UsageLedger.bindAccount(context, result.account.username, result.trafficResetEpoch)
+            // Only the bytes that were sent are marked; traffic added meanwhile stays unflushed.
+            // A reset epoch or account switch zeroes the ledger, and markReported clamps to it.
             val latest = UsageLedger.read(context)
-            if (latest.lifetimeUp == counters.lifetimeUp && latest.lifetimeDown == counters.lifetimeDown) {
+            if (latest.epoch == counters.epoch && latest.account == counters.account) {
                 UsageLedger.markReported(context, counters.lifetimeUp, counters.lifetimeDown)
             }
             val cache = com.solanvpn.app.data.CacheStore(context)
